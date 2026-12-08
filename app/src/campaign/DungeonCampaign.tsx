@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { isMuted, play, setMuted } from '../render/sfx';
-import { advance, gateOpen, interaction, newRun, WORLD, type Input, type Run } from './descent';
+import { advance, gateOpen, interaction, newRun, SUPER_MAX, WORLD, type Input, type Run } from './descent';
 import { FLOORS, readCheckpoint, saveCheckpoint, type Gift } from './floors';
-import { paint } from './paint';
+import { campaignArtReady, paint } from './paint';
 import './campaign.css';
 
 function objective(s: Run) {
@@ -14,18 +14,22 @@ function objective(s: Run) {
 function hud(s: Run) {
   return { floor: s.floor, hp: s.hp, maxHp: s.maxHp, phase: s.phase, objective: objective(s),
     interaction: interaction(s), door: gateOpen(s), boss: s.floor === 2 ? s.enemies[0]?.hp ?? 0 : null,
+    charge: s.charge, hasTargets: s.enemies.length > 0, combo: s.combo, perfect: s.perfectFlash > 0, casting: s.heartburst !== null,
     bossMax: s.floor === 2 ? s.enemies[0]?.maxHp ?? 1 : 1, dodgeReady: s.dodgeCooldown <= 0 };
 }
 const movement = new Map([['ArrowLeft', [-1,0]], ['KeyA', [-1,0]], ['ArrowRight', [1,0]], ['KeyD', [1,0]],
   ['ArrowUp', [0,-1]], ['KeyW', [0,-1]], ['ArrowDown', [0,1]], ['KeyS', [0,1]]]);
-const empty = (): Input => ({ dx: 0, dy: 0, fire: false, dodge: false, use: false });
+const empty = (): Input => ({ dx: 0, dy: 0, fire: false, dodge: false, use: false, super: false });
 
 export function DungeonCampaign({ onExit }: { onExit: () => void }) {
   const [initial] = useState(() => newRun(readCheckpoint()));
   const run = useRef(initial);
   const [view, setView] = useState(() => hud(initial));
   const [paused, setPaused] = useState(false);
-  const [failedPlate, setFailedPlate] = useState(false);
+  const [artAttempt, setArtAttempt] = useState(0);
+  const [failedArt, setFailedArt] = useState(false);
+  const [loadingArt, setLoadingArt] = useState(false);
+  const artReady = useRef(-1);
   const [muted, setAudioMuted] = useState(isMuted);
   const pause = useRef(false);
   const keys = useRef(new Set<string>());
@@ -38,7 +42,6 @@ export function DungeonCampaign({ onExit }: { onExit: () => void }) {
   const stage = useRef<HTMLElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const media = useRef<HTMLImageElement>(null);
-  const lastHud = useRef('');
   const floor = FLOORS[view.floor]!;
   const modal = paused || ['gift', 'fallen', 'won'].includes(view.phase);
 
@@ -50,8 +53,8 @@ export function DungeonCampaign({ onExit }: { onExit: () => void }) {
     if (!value) stage.current?.focus({ preventScroll: true });
   }
   function start(gifts: Gift[]) {
-    clearControls(); setFailedPlate(false); run.current = newRun(gifts);
-    setView(hud(run.current)); lastHud.current = ''; changePause(false);
+    clearControls(); run.current = newRun(gifts);
+    setView(hud(run.current)); changePause(false);
   }
   function descend(gift: Gift) {
     const next = [...run.current.gifts, gift];
@@ -62,43 +65,97 @@ export function DungeonCampaign({ onExit }: { onExit: () => void }) {
     if (!next) play('chargeReady');
   }
   useEffect(() => {
+    const plate = media.current;
+    if (!plate) return;
+    let live = true;
+    artReady.current = -1;
+    setFailedArt(false);
+    // Fast cache hits enter immediately. On slower connections, explain why
+    // the encounter is waiting before it starts consuming combat input.
+    const notice = window.setTimeout(() => { if (live) setLoadingArt(true); }, 250);
+    if (artAttempt && !plate.naturalWidth) plate.src = floor.art;
+    void Promise.all([plate.decode(), campaignArtReady(view.floor)]).then(() => {
+      if (live) artReady.current = view.floor;
+    }).catch(() => { if (live) setFailedArt(true); }).finally(() => {
+      window.clearTimeout(notice);
+      if (live) setLoadingArt(false);
+    });
+    return () => { live = false; window.clearTimeout(notice); };
+  }, [view.floor, floor.art, artAttempt]);
+  useEffect(() => {
     if (modal) dialog.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
     else stage.current?.focus({ preventScroll: true });
   }, [modal]);
   useEffect(() => {
-    const ctx = canvas.current?.getContext('2d');
-    if (!ctx || !scene.current || !box.current) return;
+    const surface = canvas.current;
+    if (!surface || !scene.current || !box.current) return;
+    const ctx = surface.getContext('2d');
+    if (!ctx) return;
     const board = scene.current, field = box.current;
-    let width = field.clientWidth, height = field.clientHeight, worldWidth = board.offsetWidth;
-    const observer = new ResizeObserver(() => { width = field.clientWidth; height = field.clientHeight; worldWidth = board.offsetWidth; });
+    let width = 1, height = 1, worldWidth = WORLD.width, density = 0;
+    let rasterX = 1, rasterY = 1, dirty = true;
+    const resize = () => {
+      width = Math.max(1, field.clientWidth);
+      height = Math.max(1, field.clientHeight);
+      worldWidth = board.offsetWidth;
+      density = window.devicePixelRatio || 1;
+      // Only the visible playfield needs dynamic pixels. Keep the static painting
+      // at its own resolution, even when a large display hits the QHD effects budget.
+      const ratio = Math.min(density, 2560 / Math.max(width, height), 1440 / Math.min(width, height));
+      const w = Math.max(1, Math.round(width * ratio));
+      const h = Math.max(1, Math.round(height * ratio));
+      if (surface.width !== w) surface.width = w;
+      if (surface.height !== h) surface.height = h;
+      rasterX = w / width; rasterY = h / height;
+      dirty = true;
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
     observer.observe(field); observer.observe(board);
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-    let frame = 0, previous = 0;
+    let frame = 0, previous = 0, nextHudAt = 0, cameraX = NaN, cameraY = NaN;
+    let shown = hud(run.current);
+    const fields = Object.keys(shown) as (keyof typeof shown)[];
     const draw = (now: number) => {
-      const dt = Math.min(.05, Math.max(0, (now - previous) / 1000)); previous = now;
+      const frameMs = previous ? now - previous : 0;
+      previous = now;
+      const dt = Math.min(.05, Math.max(0, frameMs / 1000));
+      if (density !== (window.devicePixelRatio || 1)) resize();
       const s = run.current;
-      // The encounter starts after its plate decodes. A slow first visit cannot
-      // cost health while the player is looking at an empty room.
-      if (!pause.current && media.current?.naturalWidth && document.visibilityState !== 'hidden') {
-        let dx = touch.current.dx, dy = touch.current.dy;
+      const phase = s.phase;
+      let action = false;
+      if (!pause.current && artReady.current === s.floor && !document.hidden) {
+        const input = { ...touch.current, fire: keys.current.has('Space') || touch.current.fire || anyFire.current };
         for (const key of keys.current) {
           const vector = movement.get(key);
-          if (vector) { dx += vector[0]!; dy += vector[1]!; }
+          if (vector) { input.dx += vector[0]!; input.dy += vector[1]!; }
         }
-        const cues = advance(s, { dx, dy, fire: keys.current.has('Space') || touch.current.fire || anyFire.current,
-          dodge: touch.current.dodge, use: touch.current.use }, dt);
+        const cues = advance(s, input, dt);
         for (const cue of cues) { play(cue); if (cue === 'win') saveCheckpoint([]); }
-        anyFire.current = false; touch.current.dodge = false; touch.current.use = false;
+        action = cues.length > 0 || input.dodge || !!input.super || input.use;
+        anyFire.current = false; touch.current.dodge = false; touch.current.use = false; touch.current.super = false;
       }
-      const offset = Math.max(width - worldWidth, Math.min(0, width / 2 - s.hero.x * worldWidth / WORLD.width));
       const scale = worldWidth / WORLD.width, worldHeight = WORLD.height * scale;
       const feet = s.hero.y * scale, center = (height - worldHeight) / 2;
       const safe = Math.max(65 * scale - feet, Math.min(center, height - 16 * scale - feet));
-      const top = Math.min(0, Math.max(height - worldHeight, safe));
-      board.style.transform = `translate3d(${Math.round(offset)}px,${Math.round(top)}px,0)`;
-      paint(ctx, s, pause.current ? s.elapsed : s.elapsed || now / 1000, reduced.matches);
-      const next = hud(s), key = JSON.stringify(next);
-      if (key !== lastHud.current) { lastHud.current = key; setView(next); }
+      const y = Math.round(Math.min(0, Math.max(height - worldHeight, safe)) * rasterY) / rasterY;
+      const x = Math.round(Math.max(width - worldWidth, Math.min(0, width / 2 - s.hero.x * scale)) * rasterX) / rasterX;
+      if (x !== cameraX || y !== cameraY) {
+        board.style.transform = `translate3d(${x}px,${y}px,0)`;
+        cameraX = x; cameraY = y; dirty = true;
+      }
+      if (!document.hidden && (dirty || !pause.current)) {
+        ctx.setTransform(rasterX * scale, 0, 0, rasterY * scale, rasterX * x, rasterY * y);
+        paint(ctx, s, s.elapsed || now / 1000, reduced.matches);
+        dirty = false;
+      }
+      // Render input and combat on every display frame. Publish HUD changes on
+      // combat events, with a slower proximity check for walking up to a gate.
+      if (action || phase !== s.phase || now >= nextHudAt) {
+        nextHudAt = now + 50;
+        const next = hud(s);
+        if (fields.some((key) => next[key] !== shown[key])) { shown = next; setView(next); }
+      }
       frame = requestAnimationFrame(draw);
     };
     const active = () => ['ready','play'].includes(run.current.phase);
@@ -118,12 +175,13 @@ export function DungeonCampaign({ onExit }: { onExit: () => void }) {
       }
       // Preserve native keyboard activation when a player tabs to an actual button.
       if (event.code === 'Space' && document.activeElement instanceof HTMLButtonElement) return;
-      if (!movement.has(event.code) && !['Space','ShiftLeft','ShiftRight','KeyE'].includes(event.code)) return;
+      if (!movement.has(event.code) && !['Space','ShiftLeft','ShiftRight','KeyE','KeyQ'].includes(event.code)) return;
       event.preventDefault(); keys.current.add(event.code);
       if (!event.repeat) {
         if (event.code === 'Space') anyFire.current = true;
         if (event.code.startsWith('Shift')) touch.current.dodge = true;
         if (event.code === 'KeyE') touch.current.use = true;
+        if (event.code === 'KeyQ') touch.current.super = true;
       }
     };
     const up = (e: KeyboardEvent) => { keys.current.delete(e.code); };
@@ -171,16 +229,18 @@ export function DungeonCampaign({ onExit }: { onExit: () => void }) {
       </header>
       <div className="dc-field" ref={box} data-floor={view.floor + 1}>
         <div className="dc-scene" ref={scene}>
-          <img ref={media} className="dc-painting" src={floor.art} alt="" draggable="false" onError={() => setFailedPlate(true)}/>
+          <img key={floor.art} ref={media} className="dc-painting" src={floor.art} alt="" draggable="false" />
           <i className="dc-light dc-light-a"/><i className="dc-light dc-light-b"/>
-          <canvas ref={canvas} width={WORLD.width} height={WORLD.height} aria-label={`${floor.name} battle map`}/>
         </div>
-        {failedPlate && <div className="dc-room-error" role="alert">The chamber artwork could not load.
-          <button className="dc-tool" onClick={() => {
-            setFailedPlate(false); if (media.current) media.current.src = floor.art;
-          }}>Retry</button></div>}
+        <canvas ref={canvas} className="dc-actors" aria-label={`${floor.name} battle map`}/>
+        {loadingArt && !failedArt && <div className="dc-room-error" role="status">Entering {floor.name}…</div>}
+        {failedArt && <div className="dc-room-error" role="alert">The chamber artwork could not load.
+          <button className="dc-tool" onClick={() => setArtAttempt((n) => n + 1)}>Retry</button></div>}
         <div className="dc-quest" role="status" aria-live="polite">
           <i aria-hidden="true"/><div><small>OBJECTIVE</small><strong>{view.objective}</strong></div>
+        </div>
+        <div className="dc-combat-note" role="status" aria-live="polite">
+          {view.perfect ? <b>Perfect dodge</b> : view.combo >= 3 ? <b>{view.combo} hit chain</b> : null}
         </div>
         {view.boss !== null && view.phase !== 'won' && <div className="dc-boss">
           <span>THE UNDYING HEART</span><meter aria-label="Boss health" min={0} max={view.bossMax} value={view.boss}/>
@@ -192,6 +252,16 @@ export function DungeonCampaign({ onExit }: { onExit: () => void }) {
           <meter aria-label="Health" min={0} max={view.maxHp} value={view.hp}/>
           <span>{view.hp}<b> / </b>{view.maxHp}</span>
         </div></div>
+        <button className="dc-burst-slot" aria-label="Heartburst" data-ready={view.charge >= SUPER_MAX && view.hasTargets && !modal}
+          disabled={view.charge < SUPER_MAX || !view.hasTargets || modal} title="Heartburst (Q) · Land arrows or time a perfect dodge to charge"
+          onClick={() => { touch.current.super = true; stage.current?.focus({ preventScroll: true }); }}>
+          <span className="dc-burst-rune" aria-hidden="true">✦</span>
+          <span className="dc-burst-content">
+            <span className="dc-burst-name">Heartburst <kbd>Q</kbd></span>
+            <meter aria-label="Heartburst charge" min={0} max={SUPER_MAX} value={view.charge}/>
+            <span className="dc-burst-state">{view.casting ? 'Unleashed' : view.charge >= SUPER_MAX ? 'Ready' : `${view.charge}%`}</span>
+          </span>
+        </button>
         <div className="dc-keys" aria-label="Expedition controls">
           <span><kbd>WASD</kbd> Move</span><span><kbd>SPACE</kbd> Fire</span>
           <span><kbd>SHIFT</kbd> Dodge</span><span><kbd>E</kbd> Interact</span>
@@ -225,6 +295,7 @@ export function DungeonCampaign({ onExit }: { onExit: () => void }) {
             view.phase === 'gift' ? <>
               <button onClick={() => descend('fletching')}><strong>Fletching</strong><span>+1 damage per arrow</span></button>
               <button onClick={() => descend('vitality')}><strong>Vitality</strong><span>+3 maximum health</span></button>
+              <button onClick={() => descend('resonance')}><strong>Resonance</strong><span>+50 starting charge &amp; +3 Heartburst damage</span></button>
             </> : view.phase === 'won' ? <button onClick={() => start([])}>Begin a new descent</button> :
             <button onClick={() => start(run.current.gifts)}>Retry this floor</button>}
           <button className="dc-secondary" onClick={onExit}>Return to title</button>

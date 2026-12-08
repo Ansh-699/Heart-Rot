@@ -54,9 +54,9 @@ function FieldGuide({ initial, onClose }: { initial: Page; onClose: () => void }
         ) : (
           <div className="guide-controls">
             <p className="guide-prose">Clear the first two chambers and choose a gift at each gate. In the Drowned Chapel, recover the seal to open the way. Reaching a new floor saves your descent on this device.</p>
-            <dl>{[['Move', 'WASD / Arrows'], ['Fire bow', 'Hold Space'], ['Dodge', 'Shift'], ['Interact', 'E'], ['Pause', 'Esc']].map(([action, key]) =>
+            <dl>{[['Move', 'WASD / Arrows'], ['Fire bow', 'Hold Space'], ['Dodge', 'Shift'], ['Heartburst super', 'Q'], ['Interact', 'E'], ['Pause', 'Esc']].map(([action, key]) =>
               <div key={action}><dt>{action}</dt><dd><kbd>{key}</kbd></dd></div>)}</dl>
-            <p className="guide-note">On touchscreens, use the directional pad and action buttons.</p>
+            <p className="guide-note">Chain arrow hits or dodge just as an attack lands to build charge. At 100%, press Q or tap Heartburst to strike nearby enemies and clear incoming bolts.</p>
           </div>
         )}
       </div>

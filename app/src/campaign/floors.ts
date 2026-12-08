@@ -4,10 +4,10 @@ export const FLOORS = [
   { name: 'Heart Vault', numeral: 'III', art: '/dungeon/floor-3.webp', enemy: 'The Undying Heart', hue: '#fa8b92' },
 ] as const;
 
-export type Gift = 'fletching' | 'vitality';
+export type Gift = 'fletching' | 'vitality' | 'resonance';
 export function readGifts(value: unknown): Gift[] {
   if (!Array.isArray(value) || value.length >= FLOORS.length) return [];
-  return value.every((g) => g === 'fletching' || g === 'vitality') ? [...value] : [];
+  return value.every((g) => g === 'fletching' || g === 'vitality' || g === 'resonance') ? [...value] : [];
 }
 
 const SAVE_KEY = 'heartrot.descent.gifts.v1';

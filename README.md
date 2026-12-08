@@ -2,21 +2,24 @@
 
 A pixel-art dungeon RPG with a three-floor solo campaign and a co-op boss raid on Solana devnet.
 
-![An archer dodges the Undying Heart in the Heart Vault](docs/art/shipped/dungeon-descent.webp)
+![An archer casts Heartburst in the Heart Vault](docs/art/shipped/dungeon-descent.webp)
+
+[Watch the five-second boss fight clip (1080p60)](docs/art/shipped/heartburst.mp4)
 
 ## Solo descent
 
-Enter the Ossuary as an archer. Break the bone sentinels, recover the seal in the Drowned Chapel and face the Undying Heart in the Heart Vault. At each open gate, choose stronger arrows or more vitality. Reaching the next floor saves your gifts and checkpoint in the browser on this device.
+Enter the Ossuary as an archer. Break the bone sentinels, recover the seal in the Drowned Chapel and face the Undying Heart in the Heart Vault. At each open gate, choose Fletching for stronger arrows, Vitality for more health, or Resonance for a stronger Heartburst and a head start on charge. Reaching the next floor saves your gifts and checkpoint in the browser on this device.
 
 | Action | Keyboard |
 | --- | --- |
 | Move | WASD or arrow keys |
 | Fire at the nearest enemy | Hold Space |
 | Dodge | Shift |
+| Cast Heartburst at full charge | Q |
 | Use an altar or gate | E |
 | Pause | Escape |
 
-Touchscreens have a movement pad and action buttons. The solo campaign runs locally in the browser and needs no wallet, Worker, or chain connection.
+Land consecutive arrows or dodge just as an attack connects to fill the Heartburst meter. At full charge the pulse hits nearby enemies and clears incoming bolts. Touchscreens have a movement pad and a tappable Heartburst slot next to vitality. The solo campaign runs locally in the browser and needs no wallet, Worker, or chain connection.
 
 ## Co-op raid
 
@@ -154,4 +157,10 @@ The native campaign check requires Node 22.18 or later. The browser check uses P
 
 ```sh
 PW_HOME=/path/to/playwright-project node scripts/dungeon-e2e.mjs http://127.0.0.1:5173
+```
+
+To sample frame pacing during live boss combat, run the same browser setup with the frame probe. It reports the viewport, actual effects-buffer size, measured FPS and frame-time percentiles. On Linux, `HEADED=1` uses the off-screen X11 window on the connected display.
+
+```sh
+PW_HOME=/path/to/playwright-project node scripts/dungeon-frames.mjs http://127.0.0.1:5173
 ```
