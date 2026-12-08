@@ -1,0 +1,24 @@
+.ranger-reaction, .ranger-posture {
+  transform-box: fill-box;
+  transform-origin: 50% 94%;
+}
+
+.ranger-posture[data-motion="full"] {
+  transition: transform 75ms ease-out;
+}
+
+.ranger-posture[data-motion="full"][data-pose="idle"] {
+  animation: ranger-breathe 1.65s ease-in-out infinite alternate;
+}
+
+.ranger-posture[data-motion="full"][data-pose="walk0"] { transform: rotate(-3deg) scale(1.025,.96); }
+.ranger-posture[data-motion="full"][data-pose="walk1"] { transform: translateY(-1.7px) rotate(-1deg); }
+.ranger-posture[data-motion="full"][data-pose="walk2"] { transform: rotate(3deg) scale(1.02,.97); }
+.ranger-posture[data-motion="full"][data-pose="walk3"] { transform: translateY(-1.3px) rotate(1deg); }
+.ranger-posture[data-motion="full"][data-pose="draw"] { transform: rotate(2deg) scale(.98,.95); }
+.ranger-posture[data-motion="full"][data-pose="charge1"] { transform: rotate(-2deg) scale(1.035,.98); }
+
+@keyframes ranger-breathe {
+  from { transform: scale(1.012,.985); }
+  to { transform: rotate(.7deg) scale(.99,1.015); }
+}

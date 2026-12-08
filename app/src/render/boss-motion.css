@@ -1,0 +1,99 @@
+/* Joint origins are percentages of each atlas cell. The outer SVG clips that
+   cell to its authoritative hitbox during every pose. */
+.hr-boss-part[data-part="wolf_l"] {
+  --joint: 85% 75%;
+  --idle: translate(0, -2px) rotate(-2.4deg);
+  --period: 3.1s;
+  --offset: -1.1s;
+}
+.hr-boss-part[data-part="beast_r"] {
+  --joint: 14% 70%;
+  --idle: translate(0, 2px) rotate(2.8deg);
+  --period: 3.8s;
+  --offset: -0.6s;
+}
+.hr-boss-part[data-part="crown"] {
+  --joint: 48% 93%;
+  --idle: translate(0, -1px) rotate(1.6deg);
+  --period: 5.2s;
+  --offset: -2.6s;
+}
+.hr-boss-part[data-part="mace"] {
+  --joint: 82% 12%;
+  --idle: rotate(3deg);
+  --period: 4s;
+  --offset: -1.5s;
+}
+.hr-boss-part[data-part="claws"] {
+  --joint: 24% 9%;
+  --idle: rotate(-3.5deg);
+  --period: 3.5s;
+  --offset: -2.4s;
+}
+
+.hr-boss[data-slain] .hr-boss-breathe,
+.hr-boss[data-slain] .hr-boss-eye,
+.hr-boss[data-slain] .hr-boss-vent {
+  animation: none;
+}
+.hr-boss[data-slain] .hr-boss-eye,
+.hr-boss[data-slain] .hr-boss-vent {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hr-boss-pose, .hr-boss-idle {
+    transform-box: view-box;
+    transform-origin: var(--joint, 50% 70%);
+  }
+
+  /* Changing the account's cue releases this pose quickly on the landing tick.
+     A lost socket holds the wind-up until the raid advances. */
+  .hr-boss[data-fighting] .hr-boss-part:not(.hr-dead) .hr-boss-pose {
+    transform: var(--windup, none);
+    transition: transform var(--windup-time, 130ms) cubic-bezier(.2, .75, .2, 1);
+  }
+  .hr-boss[data-fighting] .hr-boss-part:not(.hr-dead):is(
+    [data-part="wolf_l"], [data-part="beast_r"], [data-part="crown"], [data-part="mace"], [data-part="claws"]
+  ) .hr-boss-idle {
+    animation: hr-boss-joint-idle var(--period) ease-in-out var(--offset) infinite;
+  }
+  @keyframes hr-boss-joint-idle {
+    0%, 100% { transform: none; }
+    50% { transform: var(--idle); }
+  }
+
+  .hr-boss[data-volley] [data-part^="thorn"] {
+    --windup: translate(0, -2px) scaleY(1.05);
+    --windup-time: 320ms;
+  }
+  .hr-boss[data-volley] [data-part="crown"] {
+    --windup: translate(0, -3px) rotate(-2deg);
+    --windup-time: 420ms;
+  }
+  .hr-boss[data-slam="mace"] [data-part="mace"] {
+    --windup: translate(1px, -5px) rotate(11deg);
+    --windup-time: 420ms;
+  }
+  .hr-boss[data-slam="mace"] [data-part="wolf_l"] {
+    --windup: rotate(3.5deg);
+    --windup-time: 420ms;
+  }
+  .hr-boss[data-slam="claws"] [data-part="claws"] {
+    --windup: translate(-1px, -5px) rotate(-10deg);
+    --windup-time: 420ms;
+  }
+  .hr-boss[data-slam="claws"] [data-part="beast_r"] {
+    --windup: rotate(-3deg);
+    --windup-time: 420ms;
+  }
+  .hr-boss[data-slam="vent"] [data-part="torso"] {
+    --joint: 50% 52%;
+    --windup: scale(1.025, 0.976);
+    --windup-time: 440ms;
+  }
+  .hr-boss[data-slam="vent"] :is([data-part="wolf_l"], [data-part="beast_r"], [data-part="crown"]) {
+    --windup: translate(0, 4px);
+    --windup-time: 440ms;
+  }
+}

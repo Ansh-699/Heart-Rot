@@ -705,12 +705,11 @@ function useGameplay(host: HTMLElement | null, link: Link) {
         // `skipPreflight` produces no error anywhere. Nothing in reach — a stripped shell
         // with the vent sealed, or the waiting area — aims along the body's own facing,
         // exactly as accurate as the eight-way client was.
-        const { boss } = store.getState();
-        const picked = boss === null ? null : autoAim(predictor.self.x, predictor.self.y, boss);
-        // In the range the straw is the target: the nearest man, picked the way the creature is.
-        const zone = mySeatSlot(store.getState())?.zone;
-        const straw = picked ?? (zone === undefined ? null : rangeAim(zone, predictor.self.x, predictor.self.y));
-        return straw ?? octantAim(predictor.self.facing);
+        const state = store.getState();
+        const zone = mySeatSlot(state)?.zone;
+        const { x, y, facing } = predictor.self;
+        if (zone === ZONE_ARENA && state.boss) return autoAim(x, y, state.boss) ?? octantAim(facing);
+        return (zone === undefined ? null : rangeAim(zone, x, y)) ?? octantAim(facing);
       },
       onMove: (dir) => {
         // `push` returns `null` when the chain would reject the move anyway — a wall, or a
@@ -742,14 +741,7 @@ function useGameplay(host: HTMLElement | null, link: Link) {
         store.pokePredicted();
       },
       onTrigger: (dx, dy, tier) => {
-        // Every accepted trigger, live or practice, drawn at 0 ms from the exact pair that
-        // went on the wire — the whole of "fix the person shooting mechanics I cannot see
-        // anything". `shoot.rs` is hitscan and allocates no projectile, so there has never
-        // been anything on screen to see; this is the tracer, and it is drawn from the
-        // PREDICTED position because that is the knight the player is looking at.
-        //
-        // A practice shot reaches here and never reaches `onShoot`. That is the point: the
-        // arrow answers "is the key bound", and only `damageDealt` answers "did it hurt".
+        // Preview the signed shot from the predicted seat position. The roster supplies damage.
         fireLocal({ seat: match.seat, x: predictor.self.x, y: predictor.self.y, dx, dy, tier });
       },
       onShoot: (dx, dy, tier) => {
@@ -762,10 +754,8 @@ function useGameplay(host: HTMLElement | null, link: Link) {
         // toward latency. Inventing a round trip for it would be a made-up number.
         const txId = recordSend(undefined, 'shoot');
         const ix = (t: ShotTier) => shoot({ ...common, boss: match.boss, session, seat: match.seat, dx, dy, tier: t });
-        // A tiered send that loses the race with a step in flight is refused for free; the
-        // answer is the same shot one tier down, once per rung — see `send`. The beam
-        // already drawn estimated a super's damage per part; the number the chain reports
-        // for the lesser shot is the right one, so `Shot` is told to draw it after all.
+        // If a step invalidates the hold, cancel the beam preview and retry one tier lower.
+        // The roster supplies damage for the shot the program accepts.
         const fire = (t: ShotTier): void =>
           send(ix(t), t === 0 ? undefined : () => { beamDowngraded(); fire((t - 1) as ShotTier); }, txId);
         fire(tier);

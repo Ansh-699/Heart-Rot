@@ -70,6 +70,29 @@ const painting = (img: ImgRect): ReactElement => (
   />
 );
 
+// The worn bronze seals sit flush in the landing stones. Their boundaries come from the
+// same three doorways that the passage opens, so each emblem stays at its own arch.
+const SEAL_EMBLEMS = [
+  'M-15 -7 -11 1 -3 6 0 12 3 6 11 1 15 -7 M-11 1 -10 -8 M-8 3 -5 -4 M11 1 10 -8 M8 3 5 -4 M-4 6 0 4 4 6',
+  'M-12 -8 12 -8 9 1 3 6 1 6 1 11 7 13 -7 13 -1 11 -1 6 -3 6 -9 1 Z M-12 -5 -17 -5 -15 0 -9 2 M12 -5 17 -5 15 0 9 2',
+  'M0 12 -11 -1 -9 -7 -4 -8 0 -4 4 -8 9 -7 11 -1 Z M-11 10 9 -10 M6 -10 11 -12 10 -7',
+] as const;
+
+function gateSeal(gate: LobbyGate) {
+  const cx = gate.x + gate.w / 2;
+  return (
+    <g key={gate.tier} transform={`translate(${cx} ${gate.y + gate.h + 27}) scale(1 .56)`}>
+      <path d="M-38 0 -28 -6 -24 -6 0 -26 24 -6 28 -6 38 0 28 6 24 6 0 26 -24 6 -28 6Z"
+        fill="#282222" fillOpacity=".72" stroke="#110e12" strokeWidth="2.8"/>
+      <path d="m-36 0 9 -4 4 1 23 -20 23 20 4 -1 9 4 -9 4 -4 -1 -23 20 -23 -20 -4 1Z M-20 0 0 -17 20 0 0 17Z"
+        fill="none" stroke="#9a7954" strokeOpacity=".7" strokeWidth="1"/>
+      <path d={SEAL_EMBLEMS[gate.tier]} fill="none" stroke="#171318" strokeWidth="3.2"/>
+      <path d={SEAL_EMBLEMS[gate.tier]} transform="translate(0 -.8)" fill="none"
+        stroke={LOBBY_GATE_COLORS[gate.tier]} strokeOpacity=".67" strokeWidth="1.45"/>
+    </g>
+  );
+}
+
 /**
  * Mount as `{WAITING}`, in room B's place, as the first child of `#camera`.
  * Do not wrap it, do not give it a changing key, do not pass it anything.
@@ -96,7 +119,8 @@ export const WAITING: ReactElement = (
       fill={VOID.lobby}
     />
     {painting(LOBBY_IMG)}
-    {roomGlow('lobby-glow', LOBBY_LIGHTS)}
+    {LOBBY_GATES.map(gateSeal)}
+    {roomGlow('lobby-glow', LOBBY_LIGHTS, true)}
     {roomMotes(VIEW_LOBBY, LOBBY_LIGHTS)}
     {/* The portcullises, cut out of the painting (which has each throat painted dark under
         them), so the passage's LIFT shows the doorway walked through open. Three nodes, by

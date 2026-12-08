@@ -784,13 +784,26 @@ export const RAID_DODGE_TICKS = ticksFor(1800);
 export type RaidBlessing = 'fletching' | 'vitality' | 'resonance';
 export type RaidAction = 'dodge' | 'heartburst' | RaidBlessing;
 export const RAID_ACTIONS = ['dodge', 'heartburst', 'fletching', 'vitality', 'resonance'] as const;
-const RAID_EVENTS = ['none', 'dodge', 'perfect', 'heartburst'] as const;
+export const RAID_EVENTS = ['none', 'dodge', 'perfect', 'heartburst'] as const;
 const GIFTS: readonly RaidBlessing[] = ['fletching', 'vitality', 'resonance'];
+
+/** Gate entry clears the practice slot clock. The gate update and the first raid
+ * shot can be coalesced, leaving a smaller, nonzero tick on the next roster. */
+export function shotAdvanced(before: Pick<PlayerSlot, 'zone' | 'lastShotTick'>, after: Pick<PlayerSlot, 'zone' | 'lastShotTick'>): boolean {
+  return after.lastShotTick > before.lastShotTick
+    || (after.lastShotTick > 0 && after.zone === ZONE_ARENA && before.zone !== ZONE_ARENA);
+}
+
+/** The event and its sequence share a nibble. Older programs have no raid actions. */
+export function raidEventStamp(slot: PlayerSlot, arena: ArenaAccount): number {
+  return arena.raidCombatVersion === 1 ? ((slot.combatWord ?? 0) >>> 20) & 15 : 0;
+}
 
 /** Decode the live seat and the raid's shared boss-part milestones. */
 export function raidCombat(slot: PlayerSlot, arena: ArenaAccount, boss: BossAccount) {
   const word = arena.raidCombatVersion === 1 ? slot.combatWord ?? 0 : 0;
-  const giftsEvent = (word >>> 16) & 255;
+  const giftsEvent = (word >>> 16) & 15;
+  const stamp = raidEventStamp(slot, arena);
   const blessings: RaidBlessing[] = [];
   for (const shift of [0, 2]) {
     const gift = GIFTS[((giftsEvent >> shift) & 3) - 1];
@@ -806,8 +819,8 @@ export function raidCombat(slot: PlayerSlot, arena: ArenaAccount, boss: BossAcco
     dodgeTicks: (word >>> 24) & 127,
     blessings,
     blessingAvailable: live && slot.damageDealt > 0 && blessings.length < 2 && broken >= threshold,
-    event: RAID_EVENTS[(giftsEvent >>> 4) & 3]!,
-    eventSeq: giftsEvent >>> 6,
+    event: RAID_EVENTS[stamp & 3]!,
+    eventSeq: stamp >>> 2,
   };
 }
 

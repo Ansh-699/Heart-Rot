@@ -60,22 +60,9 @@
  * | `shoot`, tier 2 | `Clock.slot - last_move_tick >= SUPER_SLOTS` -> else `NotCharged` (20) | {@link tierReached} |
  * | either, dead | `hp == 0` -> `PlayerDead` (Custom 8) | `clock().alive === false` sends nothing |
  *
- * **All four shot gates are mirrored now, and that is what makes the trigger honest.**
- * `shoot.rs`'s zone gate was the one this module did not mirror: a seat that claimed a
- * place but never walked through the gate sent one doomed `Custom(9)` every 800 ms for the
- * whole match, invisibly. And a trigger the chain would refuse no longer does *nothing* —
- * it fires {@link ControlsConfig.onTrigger} and sends nothing, which is the practice shot
- * of `17-fullscreen-spec.md` §6.1. Three windows had a dead key before this: the waiting
- * area, the 20 s muster (the worst one — the boss fills the frame and the key is dead),
- * and any seat still short of the gate during a fight.
- *
- * The split between the two callbacks is the whole contract, and it is deliberate that
- * neither can do the other's job: `onTrigger` draws, `onShoot` sends. A trigger the chain
- * accepts calls both, in that order; a trigger it would refuse calls only `onTrigger`; a
- * trigger inside the cooldown calls neither YET — the ring is already on screen saying why
- * — and is queued, so the pump the gate opens for calls both. Prediction owns no number —
- * the arrow is the answer to "is the key bound", and `damageDealt` off the roster is the
- * answer to "did it hurt anything".
+ * Fight shots use the arena tick. Practice shots in the hall and range use the ER
+ * slot clock. Both preview a tracer and submit a signed shot. The other side rooms
+ * and the pit during muster keep their bows down.
  *
  * The dead gate is prevention, not reaction, and it has to be: gameplay is sent with
  * `skipPreflight` and never confirmed, so `Custom(7)`/`Custom(8)` are not observable on
@@ -146,6 +133,8 @@ import {
   PHASE_FIGHTING,
   PHASE_MUSTERING,
   PHASE_LOBBY,
+  PHASE_SETTLING,
+  ZONE_KEEP,
   ZONE_LOBBY,
   ZONE_RANGE,
   SUPER_MS,
@@ -260,11 +249,8 @@ const cooldownTicksFor = (cls: number): number =>
   CLASS_COOLDOWN_TICKS[cls] ?? CLASS_COOLDOWN_TICKS[CLASS_KNIGHT]!;
 
 /**
- * The practice trigger's gate. A trigger the chain would refuse never reaches the chain, so
- * `arena.tick` cannot pace it — in the waiting area the crank is not running and the tick
- * is frozen at 0 forever. Wall clock at the same class period is what keeps a held trigger
- * from emitting a stream of arrows, and it is what keeps `Shot.tsx`'s one-node-per-seat
- * proof (max flight + stick-and-fade < the class period) true for a practice shot too.
+ * Practice shots are limited by ER slot. The client paces them by the class period
+ * because a waiting room can accept shots before the raid tick starts.
  */
 const periodMsFor = (cls: number): number => CLASS_PERIOD_MS[cls] ?? CLASS_PERIOD_MS[CLASS_KNIGHT]!;
 
@@ -395,6 +381,13 @@ function moveAllowed(now: number, lastMoveAt: number): boolean {
   return now - lastMoveAt >= MOVE_MS;
 }
 
+/** The program accepts practice arrows in two zones and raid arrows in a live pit. */
+function shotMode(phase: number, zone = phase === PHASE_FIGHTING ? ZONE_ARENA : ZONE_LOBBY) {
+  if (zone === ZONE_ARENA && phase === PHASE_FIGHTING) return 'combat';
+  if (playable(phase) && (zone === ZONE_LOBBY || zone === ZONE_RANGE)) return 'practice';
+  return null;
+}
+
 /**
  * The deadline the *next* move is measured against, given one just went out at `now`.
  *
@@ -436,12 +429,8 @@ export interface ControlsConfig {
    * omitting it means "assume alive" — a caller that cannot see the roster yet gets the
    * old behaviour rather than a frozen player.
    *
-   * `zone` is the local seat's `PlayerSlot.zone`, and it is the fourth chain gate: a shot
-   * from `ZONE_LOBBY` is `WrongZone` (Custom 9) however alive and however Fighting the
-   * arena is. `cls` is `class_aim >> 7` and picks the cooldown. Both optional: `zone`
-   * defaults to the pit, so a caller that has not wired it keeps sending real shots in a
-   * fight rather than silently downgrading every one of them to a practice arrow, and
-   * `cls` defaults to the archer, the only class this client sends.
+   * `zone` selects the combat or practice shot rules. `cls` selects its cooldown.
+   * A caller without a known zone defaults to the pit during a fight and the lobby otherwise.
    *
    * `lastShotTick` is the seat's decoded `last_shot_tick`: the chain's own stamp of the
    * last accepted shot, which can be LATER than the tick this client saw at the send. The
@@ -469,14 +458,11 @@ export interface ControlsConfig {
    * along and the tier it went as — draw it here and nowhere else. Called BEFORE
    * {@link onShoot} so the arrow leaves the bow at 0 ms rather than after a transaction is
    * built.
-   *
-   * Optional so a caller can be wired in either order, but a build that never sets it has
-   * a spacebar that does nothing outside a fight, which is the bug this module was opened
-   * for. `Shot.tsx::fireLocal` is what this is for.
+   * `Shot.tsx::fireLocal` draws the local preview.
    */
   onTrigger?(dx: number, dy: number, tier: ShotTier): void;
   /**
-   * The subset of {@link onTrigger} that goes on the wire: free aim as an `i8` pair, never
+   * Submit the shot that {@link onTrigger} previews: free aim as an `i8` pair, never
    * `(0, 0)`, and the tier byte. The caller passes both straight to `shoot({ dx, dy,
    * tier })`; the chain normalises the pair and stamps `facing` from it, so nothing out
    * here decides an octant on the shot path.
@@ -591,8 +577,16 @@ export function attachControls(cfg: ControlsConfig): () => void {
     // Standing still is "no direction held". A direction held into a wall counts as walking
     // here although no step leaves — the chain would grant that hold and this mirror does
     // not, which errs toward a plain shot rather than a `NotCharged` round trip.
-    const still = dir === null;
+    const mode = shotMode(phase, zone);
     const held = fireHeld();
+    if (mode === null) {
+      setHold(null);
+      queued = null;
+      if (held) fireDownAt = now;
+      return;
+    }
+    const live = mode === 'combat';
+    const still = dir === null;
     setHold(held && still ? tierReached(now, fireDownAt, lastMoveAt) : null);
     const klass = cls ?? CLASS_ARCHER;
     // A queued tap the gate never opened for is stale — see the declaration. Only a tap:
@@ -610,23 +604,6 @@ export function attachControls(cfg: ControlsConfig): () => void {
     }
     const tier = nextShot(queued, held, still, tap);
     if (tier === null) return;
-
-    // Two shapes of shot the chain accepts, and they are paced by different clocks.
-    //
-    // `live` is the raid's: Fighting, in the pit, rate limited on the crank tick.
-    //
-    // `practice` is the waiting area's, and it is why a friend can see your arrows there
-    // at all. It used to be refused on chain, so the client never sent it and the arrow
-    // existed only in the shooter's own browser — two players shooting at each other in
-    // the lobby each saw an empty room, which is the bug this pair of gates closes. The
-    // chain limits it on the ER slot, because the crank has not started and `arena.tick`
-    // is frozen at 0; the wall clock below is this side's mirror of that same period.
-    // Anyone already through the gate is refused: weapons stay down in the pit.
-    const live = phase === PHASE_FIGHTING && (zone ?? ZONE_ARENA) === ZONE_ARENA;
-    // The range down the stairs shoots too: its straw is what it is for, and `shoot.rs`'s
-    // practice path takes both zones in every phase a seat can act in — a raid in the pit
-    // is no reason for the hall to lower its bows.
-    const practice = playable(phase) && ((zone ?? ZONE_LOBBY) === ZONE_LOBBY || zone === ZONE_RANGE);
 
     // The two clocks, each pacing the trigger it can see. Inside a live cooldown nothing is
     // drawn at all: the ring is already on screen counting it down, and an arrow there
@@ -657,7 +634,7 @@ export function attachControls(cfg: ControlsConfig): () => void {
     // Draw first, send second: the arrow is client-side either way, and a practice arrow
     // and a real one are the same arrow.
     cfg.onTrigger?.(dx, dy, tier);
-    if (live || practice) cfg.onShoot(dx, dy, tier);
+    cfg.onShoot(dx, dy, tier);
   }
 
   /** The hold begins with whichever of the two fire inputs goes down first. */
@@ -866,6 +843,13 @@ if (import.meta.env.DEV) {
   assert(pumpDelay(0, Number.NEGATIVE_INFINITY) === PUMP_MS, 'nothing due waits a period rather than spinning');
   assert(pumpDelay(999, 0) === PUMP_MS, 'and so does a long idle');
   assert(pumpDelay(0, 999) === PUMP_MS, 'no pump is ever more than a period away');
+
+  assert(shotMode(PHASE_FIGHTING, ZONE_ARENA) === 'combat', 'fight shots use the raid clock');
+  assert(shotMode(PHASE_MUSTERING, ZONE_ARENA) === null, 'muster keeps bows down in the pit');
+  assert(shotMode(PHASE_FIGHTING, ZONE_RANGE) === 'practice', 'range practice continues during a fight');
+  assert(shotMode(PHASE_LOBBY, ZONE_LOBBY) === 'practice', 'the hall accepts signed practice arrows');
+  assert(shotMode(PHASE_FIGHTING, ZONE_KEEP) === null, 'the keep has no bow combat');
+  assert(shotMode(PHASE_SETTLING, ZONE_RANGE) === null, 'settlement ends practice');
 
   // Shots: strictly greater, so the chain's next accepted shot is `cooldown + 1` ticks
   // later — one class period, whatever TICK_MS is — and this mirror waits one tick more.

@@ -51,7 +51,7 @@ try {
   await button(page, 'Try again').click();
   await page.getByRole('meter', { name: 'your health' }).waitFor();
 
-  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, reducedMotion: 'reduce' });
   await joinGuest(phone, url, sandbox, 1);
   assert.notEqual(sandbox.sessions[0], sandbox.sessions[1]);
   await page.getByLabel('seat 1, in the lobby').waitFor({ state: 'attached' });
@@ -61,8 +61,15 @@ try {
   await enterWestGate(phone, sandbox, 1);
   await page.getByLabel('seat 1, in the pit').waitFor({ state: 'attached' });
 
-  await shot(phone, 1);
+  // The first shooter is the phone. Both browsers must see its acknowledged bow release.
+  // The phone keeps the informative poses while its ambient and body motion are reduced.
+  await Promise.all([
+    page.waitForFunction(() => document.querySelector('.ranger-posture[data-pose="loose"][data-motion="full"]') !== null),
+    phone.waitForFunction(() => document.querySelector('.ranger-posture[data-pose="loose"][data-motion="reduced"]') !== null),
+    shot(phone, 1),
+  ]);
   assert((await sandbox.slot(1)).damageDealt > 0);
+  assert.equal(await phone.locator('#boss-arena .hrl-flame').first().evaluate(el => getComputedStyle(el).animationName), 'none');
   await nextTick(phone);
   await button(phone, 'Dodge').tap();
   await waitFor(async () => (await sandbox.slot(1)).combatWord >>> 24, 'touch dodge');

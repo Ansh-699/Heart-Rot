@@ -76,6 +76,7 @@ import {
   PHASE_MUSTERING,
   PHASE_LOBBY,
   PHASE_SETTLING,
+  SLAM_VENT_LANE,
   VENT_OPEN,
   VOLLEY_INTERVAL_MS,
   isFurious,
@@ -84,6 +85,7 @@ import {
   OUTCOME_WIN,
 } from '@heartrot/client';
 
+import './boss-motion.css';
 import { ASH_DY, ATLAS_H, ATLAS_SCALE, ATLAS_W, BOSS_ATLAS, BOSS_PARTS, EYES_PX, type BossPart } from './boss.gen';
 import { ORD_SHATTER, ORD_VENT } from './ordnance.gen';
 import { play, speak, VOICE_NAMES, type VoiceName } from './sfx';
@@ -121,7 +123,6 @@ const EYES: readonly (readonly [number, number])[] = EYES_PX.map(([sx, sy]): rea
  */
 const TORSO = BOSS_PARTS.find((p) => p.name === 'torso');
 if (TORSO === undefined) throw new Error('Boss: boss.gen.ts rigs no torso to seat the fury aura on');
-const TORSO_INDEX = BOSS_PARTS.indexOf(TORSO);
 /** The nine destructible parts by their `Boss.parts` slot, for the cell swap on death. */
 const PART_BY_INDEX: readonly (BossPart | undefined)[] = Array.from({ length: 9 }, (_, i) =>
   BOSS_PARTS.find((p) => p.index === i),
@@ -299,6 +300,8 @@ const CSS = `
 export interface BossProps {
   arena: ArenaAccount;
   boss: BossAccount;
+  slamLane?: number | null;
+  aimingVolley?: boolean;
   /**
    * Length of the death sequence. Cosmetic and unbounded on chain, so it has a default
    * Defaults to `VOLLEY_INTERVAL_MS` — the fight's own slowest beat — because `SETTLING`
@@ -346,7 +349,7 @@ function chunkFlight(i: number): { dx: number; dy: number; r: number } {
   return { dx: Math.cos(a) * d, dy: Math.sin(a) * d - CHUNK_LIFT, r: CHUNK_R[0] + ((i * 5) % (CHUNK_R[1] - CHUNK_R[0])) };
 }
 
-export function Boss({ arena, boss, deathMs = DEATH_MS }: BossProps) {
+export function Boss({ arena, boss, slamLane = null, aimingVolley = false, deathMs = DEATH_MS }: BossProps) {
   const shellRef = useRef<SVGGElement | null>(null);
   const partRefs = useRef<(SVGGElement | null)[]>([]);
   const smokeRefs = useRef<(SVGGElement | null)[]>([]);
@@ -379,6 +382,7 @@ export function Boss({ arena, boss, deathMs = DEATH_MS }: BossProps) {
             <g
               key={p.name}
               className="hr-boss-part"
+              data-part={p.name}
               // fill-box + an explicit origin, or a part-local scale or rotate resolves
               // against the root viewBox and flings the limb off-canvas. Measured.
               style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
@@ -390,16 +394,21 @@ export function Boss({ arena, boss, deathMs = DEATH_MS }: BossProps) {
                     }
               }
             >
-              {/* A nested svg clips to its viewport, so the viewBox IS the crop: this
-                  cell and nothing else of the atlas, at the part's own world box. */}
-              <svg
-                x={p.cx}
-                y={p.cy}
-                width={p.w}
-                height={p.h}
-                viewBox={`${p.ax} ${p.ay} ${p.w * ATLAS_SCALE} ${p.h * ATLAS_SCALE}`}
-              >
-                <image href={BOSS_ATLAS} width={ATLAS_W} height={ATLAS_H} style={{ imageRendering: 'auto' }} />
+              {/* The fixed outer window keeps a raised hand inside its chain hitbox.
+                  A hit, an attack pose, and idle motion each own a separate transform. */}
+              <svg x={p.cx} y={p.cy} width={p.w} height={p.h} viewBox={`0 0 ${p.w} ${p.h}`} overflow="hidden">
+                <g className="hr-boss-pose">
+                  <g className="hr-boss-idle">
+                    <svg
+                      className="hr-boss-cell"
+                      width={p.w}
+                      height={p.h}
+                      viewBox={`${p.ax} ${p.ay} ${p.w * ATLAS_SCALE} ${p.h * ATLAS_SCALE}`}
+                    >
+                      <image href={BOSS_ATLAS} width={ATLAS_W} height={ATLAS_H} style={{ imageRendering: 'auto' }} />
+                    </svg>
+                  </g>
+                </g>
               </svg>
             </g>
           );
@@ -461,6 +470,7 @@ export function Boss({ arena, boss, deathMs = DEATH_MS }: BossProps) {
   // notification that changes nothing else never re-arms it, and cleared on the way out so
   // a settled arena — or an unmounted room — never speaks.
   const fighting = arena.phase === PHASE_FIGHTING;
+  const slain = arena.phase === PHASE_SETTLING && arena.outcome === OUTCOME_WIN;
   useEffect(() => {
     if (!fighting) return;
     let last: VoiceName | null = null;
@@ -496,7 +506,7 @@ export function Boss({ arena, boss, deathMs = DEATH_MS }: BossProps) {
       smokeRefs.current[i]?.classList.toggle('is-on', dead);
       // The cell itself: the live row or the ash row of the same atlas, same box.
       const p = PART_BY_INDEX[i];
-      const cell = el?.querySelector('svg');
+      const cell = el?.querySelector('.hr-boss-cell');
       if (p !== undefined && cell) {
         cell.setAttribute(
           'viewBox',
@@ -551,7 +561,7 @@ export function Boss({ arena, boss, deathMs = DEATH_MS }: BossProps) {
     // First snapshot: adopt the resting appearance, play nothing. A page loaded onto a
     // half-stripped boss must show a half-stripped boss, not nine bursts of smoke.
     if (was === null) {
-      for (let i = 0; i < N_PARTS; i++) rest(i, now.parts[i] === 0);
+      for (let i = 0; i < N_PARTS; i++) rest(i, slain || now.parts[i] === 0);
       return;
     }
 
@@ -617,44 +627,31 @@ export function Boss({ arena, boss, deathMs = DEATH_MS }: BossProps) {
     // `arena.outcome`, not `boss.coreHp`: the kill lands as two notifications, and when
     // the arena's arrives first the boss in hand still has the core it had a tick ago.
     // The outcome byte is written with the phase, in the same payload as the edge.
-    const killed = arena.outcome === OUTCOME_WIN;
-    if (was.phase === PHASE_FIGHTING && now.phase === PHASE_SETTLING && killed) {
-      speak(VOICE.dies, true);
-    }
-
     const shell = shellRef.current;
     if (shell === null) return;
 
-    // Death. One edge, one call. `SETTLING` is reached from `FIGHTING` and from nowhere
-    // else, so the phase pair is the whole guard — a duplicate carries the same pair and
-    // fires nothing. The creature burns out IN PLACE: a corpse that stays is the read
-    // that the raid won, and the dead parts' smoke keeps drifting over it.
-    if (was.phase === PHASE_FIGHTING && now.phase === PHASE_SETTLING) {
+    if (was.phase === PHASE_FIGHTING && slain) {
+      speak(VOICE.dies, true);
       shell.animate([{ filter: 'brightness(3)' }, { filter: CHARRED }], {
         duration: deathMs,
         easing: 'ease-in',
-        fill: 'forwards',
       });
-      // A kill, not a wipe or a clock-out (the core is what says so): the limbs still on
-      // the shell tear off one after another while it chars, each with its own burst
-      // and its own smoke, and the torso is what remains — a charred core in a column
-      // of wisps. The result card waits for this (`Hud.tsx`, REVEAL_WIN_MS).
-      if (killed) {
-        shatter.current?.animate(
-          soft ? [SHATTER_STILL, SHATTER_STILL] : SHATTER_KEYFRAMES,
-          { duration: SHATTER_MS, easing: soft ? 'linear' : `steps(${ORD_SHATTER.frames})` },
-        );
-        let k = 0;
-        for (let i = 0; i < N_PARTS; i++) {
-          if (i === TORSO_INDEX || (now.parts[i] ?? 0) === 0) continue;
-          deathTimers.current.push(window.setTimeout(() => tear(i), DEATH_STAGGER_MS * k++));
-        }
+      shatter.current?.animate(
+        soft ? [SHATTER_STILL, SHATTER_STILL] : SHATTER_KEYFRAMES,
+        { duration: SHATTER_MS, easing: soft ? 'linear' : `steps(${ORD_SHATTER.frames})` },
+      );
+      let k = 0;
+      for (let i = 0; i < N_PARTS; i++) {
+        if ((now.parts[i] ?? 0) === 0) continue;
+        deathTimers.current.push(window.setTimeout(() => tear(i), DEATH_STAGGER_MS * k++));
       }
     }
 
     // Back to the lobby: the next incarnation reforms. Release everything the death
     // sequence is holding, on the shell, the limbs and their smoke.
     if (was.phase !== PHASE_LOBBY && now.phase === PHASE_LOBBY) {
+      for (const t of deathTimers.current) window.clearTimeout(t);
+      deathTimers.current = [];
       for (const a of shell.getAnimations()) a.cancel();
       for (let i = 0; i < N_PARTS; i++) {
         const el = at(i);
@@ -677,10 +674,18 @@ export function Boss({ arena, boss, deathMs = DEATH_MS }: BossProps) {
   // A chain fact, read and never timed client-side. `enrageAtTick` is 0 until the fight
   // actually begins, so the zero test is what stops an enrage read during the muster.
   const enraged = arena.enrageAtTick !== 0 && arena.tick >= arena.enrageAtTick;
+  let windingUp: 'vent' | 'mace' | 'claws' | undefined;
+  if (slamLane !== null) {
+    windingUp = slamLane === SLAM_VENT_LANE ? 'vent' : slamLane < SLAM_VENT_LANE ? 'mace' : 'claws';
+  }
 
   return (
     <g
       className={`hr-boss${boss.ventOpen === VENT_OPEN ? ' hr-vent-open' : ''}${enraged ? ' hr-enraged' : ''}${furious ? ' hr-fury' : ''}`}
+      data-fighting={fighting || undefined}
+      data-slain={slain || undefined}
+      data-slam={windingUp}
+      data-volley={aimingVolley || undefined}
       style={{ '--shell': shell } as React.CSSProperties}
       transform={`translate(${boss.x} ${boss.y})`}
     >
@@ -702,7 +707,7 @@ export function Boss({ arena, boss, deathMs = DEATH_MS }: BossProps) {
         ))}
       </defs>
       <g className="hr-boss-breathe">
-        <g ref={shellRef} className="hr-boss-shell">
+        <g ref={shellRef} className="hr-boss-shell" style={slain ? { filter: CHARRED } : undefined}>
           <ellipse className="hr-boss-aura" cx={AURA.cx} cy={AURA.cy} rx={AURA.rx} ry={AURA.ry} fill="url(#hr-aura-grad)" />
           {art}
           {/* The vent ring, at exactly the circle the chain raycasts. A literal here would

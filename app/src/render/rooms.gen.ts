@@ -6,7 +6,7 @@
 //
 // `?no-inline` keeps every painting a hashed file under /assets/ (served immutable by
 // app/public/_headers) rather than a base64 string in the bundle, whatever its size.
-import arenaPng from './rooms/arena.png?no-inline';
+import arenaDetail from './rooms/arena-detail.webp?no-inline';
 import gate0Png from './rooms/gate0.png?no-inline';
 import gate1Png from './rooms/gate1.png?no-inline';
 import gate2Png from './rooms/gate2.png?no-inline';
@@ -59,13 +59,10 @@ export interface RoomLight {
 export const LOBBY_IMG: ImgRect = { src: lobbyPng, x: 0.0663, y: 320, w: 1023.8674, h: 656 };
 
 /**
- * The fight arena (1122x612 px) at one unit per px -- the scale the boss crop and its
- * hitboxes are cut at -- with its bottom edge on the pit rim (`PIT_BOT + 1`) and centred
- * in x, so it overhangs the frame by 49 units a side and leaves 44 units of void
- * above its top edge in `VIEW_ARENA`. The demon is painted out of this copy: the rig is
- * the only demon on screen, so a destroyed part leaves a hole the room shows through.
+ * The detailed arena repaint fills the 1122×612 world-unit rect measured from the
+ * boss and collision reference. Its bottom edge sits on the pit rim (`PIT_BOT + 1`).
  */
-export const ARENA_IMG: ImgRect = { src: arenaPng, x: -49, y: -4, w: 1122, h: 612 };
+export const ARENA_IMG: ImgRect = { src: arenaDetail, x: -49, y: -4, w: 1122, h: 612 };
 
 /**
  * The three portcullises, by tier, cut out of the lobby painting (which has each throat
@@ -142,5 +139,5 @@ export const ARENA_LIGHTS: readonly RoomLight[] = [
 
 // Warm the paintings at import, so the first mount of either room does not flash void.
 if (typeof Image !== 'undefined') {
-  for (const src of [lobbyPng, arenaPng, gate0Png, gate1Png, gate2Png]) new Image().src = src;
+  for (const src of [lobbyPng, arenaDetail, gate0Png, gate1Png, gate2Png]) new Image().src = src;
 }

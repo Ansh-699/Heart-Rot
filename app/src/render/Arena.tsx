@@ -104,6 +104,7 @@ import {
   ZONE_LOBBY,
   gateAt,
   isFurious,
+  raidEventStamp,
   onDais,
   isWall,
   sideRoomOf,
@@ -127,7 +128,7 @@ import { Spawn } from './Spawn';
 import { WAITING } from './WaitingRoom';
 import { useViewport, type Room } from './viewport';
 import { VOID } from './rooms.gen';
-import { SideRoom, doorAt } from './SideRooms';
+import { SideRoom, doorAt, sideRoomArt } from './SideRooms';
 import { PROP_DEFS } from './siderooms.gen';
 import { ARENA_UNITS, PAL, SELF_SNAP, VISIBLE_PROJECTILES } from './sprites';
 
@@ -691,6 +692,14 @@ function clockOf(ticks: number): string {
 /** How many ticks a bullet may fly on its own velocity past the last tick the feed delivered. */
 const BULLET_LOOKAHEAD = 6;
 
+/** A dropped feed still displays its last accounts. Rebase each effect only when
+ * that account's first fresh payload arrives; the three subscriptions can arrive apart. */
+function useAccountEpoch<T>(account: T, feedEpoch: number): number {
+  const last = useRef({ account, epoch: feedEpoch });
+  if (last.current.account !== account) last.current = { account, epoch: feedEpoch };
+  return last.current.epoch;
+}
+
 export function Arena({
   arena,
   boss,
@@ -708,6 +717,10 @@ export function Arena({
   const boxRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const reduced = usePrefersReducedMotion();
+  const arenaEpoch = useAccountEpoch(arena, feedEpoch);
+  const bossEpoch = useAccountEpoch(boss, feedEpoch);
+  const rosterEpoch = useAccountEpoch(players, feedEpoch);
+  const bossGeneration = `${arena.incarnation}-${arenaEpoch}-${bossEpoch}`;
   // The gate this raid went through, for the muster clock. `difficulty` is a clamped
   // chain byte and `GATES` has one entry per tier, so the lookup only misses on a table
   // the generator refused to write; the clock then draws nowhere rather than throwing.
@@ -739,7 +752,10 @@ export function Arena({
 
   // Sole writer of the `viewBox`. No React attribute, no second source for the framing:
   // two writers of one size is the defect class this repo keeps paying for.
-  useViewport(shown, boxRef, svgRef);
+  const chamber = localSlot?.occupied ? sideRoomOf(localSlot.zone) : null;
+  const side = chamber && localSlot ? localSlot.zone : ZONE_LOBBY;
+  const inRoom = shown === 'lobby' && chamber !== null;
+  useViewport(shown, boxRef, svgRef, inRoom ? sideRoomArt(chamber).img : undefined);
 
   // `tickMs`, not the `TICK_MS` default: the ceiling on the interpolation window has to be
   // the crank period the worker actually reports, or every remote seat paces itself against
@@ -1013,10 +1029,6 @@ export function Arena({
   // The local seat is kept in the room on screen while the passage is crossing — see
   // `seatShown`. That, and not the `hold` prop, is what makes the documented hold real.
   const holdSeat = holding ? localSeat : undefined;
-  // Which of room A's rooms is on screen: the side room the local seat is in, the waiting
-  // area otherwise (and for a spectator).
-  const side = localSlot?.occupied === true && sideRoomOf(localSlot.zone) !== null ? localSlot.zone : ZONE_LOBBY;
-  const inRoom = shown === 'lobby' && side !== ZONE_LOBBY;
   // A door crossing is a hard cut on the chain — the seat is on one side of the wall, then
   // the other — and the beat that covers it is one dark frame fading out: a rect keyed on
   // the crossing count, opacity only, remounted per crossing, none under reduced motion.
@@ -1244,7 +1256,7 @@ export function Arena({
               lower body, so drawing it there would put a claw through room A's masonry. */}
           {shown === 'arena' && (
             <g clipPath="url(#heartrot-boss-clip)">
-              <Boss boss={boss} arena={arena} />
+              <Boss key={bossGeneration} boss={boss} arena={arena} slamLane={slam?.lane ?? null} aimingVolley={volley !== null} />
             </g>
           )}
 
@@ -1368,7 +1380,7 @@ export function Arena({
           </g>
 
           {shown === 'arena' && arena.raidCombatVersion === 1 &&
-            <RaidEffects key={`${arena.incarnation}-${feedEpoch}`} arena={arena} boss={boss} players={players} localSeat={localSeat ?? -1}/>}
+            <RaidEffects key={`${bossGeneration}-${rosterEpoch}`} arena={arena} boss={boss} players={players} localSeat={localSeat ?? -1}/>}
           {/* Row 12 — THE PLAYER IS ON TOP. Every scene layer is behind this one, and the
               only thing above it is the arrow the player fires.
               Nothing decorative may be added between here and the top: a knight occluded by
@@ -1396,7 +1408,7 @@ export function Arena({
                 // attribute on it, which is why `Knight` renders the CHILDREN of this node
                 // and never the node. The style is {@link SEAT_STYLE}, shared by all twenty.
                 <g key={slot.seat} ref={predicted ? selfRef : seats.ref(slot.seat)} style={SEAT_STYLE}>
-                  <Knight slot={posed} mine={mine} reduced={reduced} targeted={volley !== null && boss.targetSeat === slot.seat} />
+                  <Knight key={`${arena.incarnation}-${rosterEpoch}-${slot.identity}`} slot={posed} eventStamp={raidEventStamp(slot, arena)} mine={mine} reduced={reduced} targeted={volley !== null && boss.targetSeat === slot.seat} />
                 </g>
               );
             })}
@@ -1421,7 +1433,7 @@ export function Arena({
             reduced={reduced}
             frameRef={shotFrame}
             budget={shownBullets.length}
-            feedEpoch={feedEpoch}
+            feedEpoch={rosterEpoch}
             room={shown}
           />
 
