@@ -1,0 +1,219 @@
+.dungeon-menu, .field-guide, .raid-antechamber {
+  --parchment: #ece0c5;
+  --ash: #bcb2a1;
+  --gold: #c7a579;
+  --frame: #453e36;
+  --scarlet: #b34842;
+  --display: 'Jacquard 24', Georgia, serif;
+}
+
+.dungeon-menu {
+  height: 100dvh;
+  overflow: auto;
+  background: #121315;
+  color: var(--parchment);
+  scrollbar-color: #55483d #151415;
+}
+
+.menu-icon { width: 16px; height: 16px; flex: none; }
+.dungeon-menu button, .field-guide button, .dungeon-menu a {
+  font: inherit;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.dungeon-menu :is(button, a):focus-visible, .field-guide button:focus-visible,
+.raid-antechamber :is(a, button, input):focus-visible {
+  outline: 2px solid #f5ca87; outline-offset: 3px;
+}
+.menu-skip { position: fixed; z-index: 10; left: 12px; top: 8px; padding: 10px; background: #241d1c; }
+.menu-skip:not(:focus) { clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.menu-bar { background: #151516; border-bottom: 1px solid #494038; }
+.menu-bar-inner, .threshold-inner, .atlas-inner {
+  width: min(100% - clamp(40px, 10vw, 180px), 1480px);
+  margin: auto;
+}
+.menu-bar-inner { min-height: 66px; display: flex; align-items: stretch; gap: clamp(26px, 5.1vw, 88px); }
+.dungeon-menu .menu-brand {
+  display: inline-flex; gap: 11px; align-items: center;
+  color: #e4daca; font: 23px/1 var(--pixel); letter-spacing: -.07em;
+}
+.menu-brand img { display: block; }
+.menu-nav, .menu-tools { display: flex; align-items: center; gap: 27px; }
+.menu-tools { margin-left: auto; gap: 10px; }
+.menu-nav button, .menu-tools button, .field-guide .menu-tool {
+  background: transparent; border: 0; display: inline-flex; align-items: center; justify-content: center;
+  gap: 9px; color: #b7b1a6; font: 11px/1.15 var(--mono);
+}
+.menu-nav button { align-self: stretch; position: relative; padding: 0 3px; }
+.menu-nav .menu-nav-active { color: #ead8bc; }
+.menu-nav-active::after { content: ''; position: absolute; inset: auto 0 -1px; height: 2px; background: #c96855; }
+.menu-nav-active .menu-icon { color: #d57762; }
+.menu-tools .menu-tool, .field-guide .menu-tool { min-height: 38px; padding: 0 12px; border: 1px solid #48413b; }
+.menu-tools .full-tool { padding: 0; width: 38px; }
+.menu-nav button:hover, .menu-tools button:hover, .field-guide .menu-tool:hover { color: #ffe9bd; }
+.menu-error { margin: 0; padding: 6px 5%; color: #f5ca87; }
+
+.threshold { position: relative; isolation: isolate; overflow: hidden; border-bottom: 1px solid #65503d; background: #1b1a21; }
+.threshold-art, .threshold-light, .threshold-embers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.threshold-art {
+  z-index: -4; width: calc(100% + 12px); max-width: none; left: -6px;
+  object-fit: cover; object-position: 54% 53%; transform: perspective(1250px) scale(1.008) rotateY(var(--yaw, 0deg)) rotateX(var(--pitch, 0deg)) translateX(var(--pan, 0px)); transition: transform .55s ease-out;
+}
+.threshold::before {
+  content: ''; position: absolute; z-index: -2; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, #101117e6 0%, #111117da 19%, #12131899 34%, #12131822 54%, transparent 72%),
+    linear-gradient(0deg, #10111494, transparent 23%, transparent 90%, #12131844);
+}
+.threshold-light { z-index: -3; background: radial-gradient(ellipse 12% 35% at 77% 53%, #ff7e3d2e, transparent 95%); animation: threshold-glow 3s ease-in-out infinite alternate; }
+.threshold-embers { z-index: -1; overflow: hidden; }
+.threshold-embers i { position: absolute; width: 2px; height: 3px; background: #ffa36c; opacity: 0; animation: ember-drift 6s linear infinite; animation-delay: calc(var(--n) * -.74s); }
+@keyframes threshold-glow { from { opacity: .18; } to { opacity: .96; } }
+@keyframes ember-drift { 12% { opacity: .62; } 90% { opacity: 0; } to { transform: translate(18px,-80px); } }
+.threshold-inner {
+  min-height: clamp(455px, 61vh, 720px); position: relative;
+  display: flex; align-items: center; padding-block: clamp(55px, 6vw, 90px);
+}
+.threshold-copy { width: min(530px, 54%); }
+.menu-kicker, .atlas-count, .atlas-number, .threshold-location, .guide-enemy, .guide-note {
+  font: 10px/1.4 var(--mono); text-transform: uppercase; letter-spacing: .14em;
+}
+.menu-kicker { display: flex; align-items: center; gap: 12px; margin: 0; color: #d9b78c; }
+.ornament { width: 28px; height: 1px; background: #bd9266; position: relative; margin-right: 3px; }
+.ornament::after, .atlas-rule::after { content: ''; position: absolute; width: 5px; height: 5px; background: #bd9266; transform: rotate(45deg); }
+.ornament::after { right: -1px; top: -2px; }
+.threshold h1 {
+  margin: .045em 0 0 -.035em; font: 400 clamp(105px, 10.7vw, 185px)/.95 var(--display);
+  color: #f0e4cb; letter-spacing: -.045em; text-shadow: 2px 4px #382e30;
+}
+.threshold h1 span { color: #ce6255; text-shadow: 2px 4px #4c262a; }
+.threshold-subtitle { margin: 6px 0 17px; color: #d3b693; font: 13px/1.3 var(--pixel); text-transform: uppercase; letter-spacing: .29em; }
+.threshold-intro { max-width: 376px; margin: 0; color: #d1c7b9; font: 17px/1.52 Georgia, 'Times New Roman', serif; }
+.menu-actions { display: flex; align-items: stretch; flex-wrap: wrap; gap: 12px; margin-top: 25px; }
+.menu-actions :is(a, button) {
+  display: inline-flex; gap: 12px; justify-content: center; align-items: center;
+  min-height: 48px; padding: 0 18px; font: 12px/1.2 var(--pixel);
+  border: 1px solid; transition: background-color 150ms ease, transform 150ms ease;
+}
+.menu-actions .descend-action { border-color: #df8c74 #8f3d39 #76322f #cd7463; background: #a7453f; color: #fff0d7; box-shadow: inset 0 0 0 2px #a7453f, inset 0 0 0 3px #c069558a, 0 3px 0 #371f25; }
+.menu-actions .descend-action:hover { background: #bb5346; transform: translateY(-1px); }
+.descend-action .menu-icon:last-child { margin-left: 3px; width: 13px; }
+.menu-actions .raid-action { color: #e4d6bd; background: #19181ae6; border-color: #746456; }
+.menu-actions .raid-action:hover { background: #332929; }
+.threshold-location { display: flex; align-items: center; gap: 7px; position: absolute; bottom: 19px; right: 0; color: #e2d0b9; font-size: 9px; text-shadow: 0 1px 4px #100e10; }
+.threshold-location .menu-icon { width: 11px; height: 11px; color: #d5a371; }
+
+.dungeon-atlas { position: relative; padding: 27px 0 34px; background: #151517; border-bottom: 1px solid #332e2a; }
+.atlas-heading { display: flex; align-items: center; gap: 18px; margin-bottom: 17px; }
+.atlas-heading h2 { display: flex; align-items: center; gap: 11px; margin: 0; font: 400 clamp(25px, 2.6vw, 38px)/1 var(--display); color: #e8dcc6; }
+.atlas-heading .menu-icon { color: #b99b75; }
+.atlas-rule { flex: 1; height: 1px; background: #403932; position: relative; }
+.atlas-rule::after { right: 0; width: 4px; height: 4px; top: -1.5px; background: #7c6650; }
+.atlas-count { color: #b4a593; font-size: 9px; }
+.atlas-floors { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.dungeon-menu .atlas-floor {
+  isolation: isolate; position: relative; overflow: hidden; min-height: 112px; height: clamp(112px, 12.7vw, 182px);
+  display: flex; align-items: flex-end; gap: 14px; padding: 17px 18px;
+  text-align: left; border: 1px solid #56493d; background: #211d1c;
+}
+.atlas-floor img, .atlas-floor::after { position: absolute; inset: 0; width: 100%; height: 100%; }
+.atlas-floor img { z-index: -2; object-fit: cover; object-position: 50% 31%; transition: transform 260ms ease-out; }
+.atlas-floor::after { content: ''; z-index: -1; background: linear-gradient(0deg, #101014f5, #100f1480 44%, transparent 90%), linear-gradient(90deg,#13121844,transparent 70%); }
+.atlas-floor-copy { display: grid; gap: 3px; }
+.atlas-number { color: var(--floor-accent); font-size: 9px; letter-spacing: .18em; }
+.atlas-floor strong { font: 400 clamp(20px,2.25vw,33px)/1 var(--display); }
+.atlas-arrow { display: grid; place-items: center; margin: 0 0 2px auto; color: #c8b497; }
+.atlas-arrow .menu-icon { width: 13px; height: 13px; }
+.dungeon-menu .atlas-floor:hover { border-color: var(--floor-accent); }
+.atlas-floor:hover img { transform: scale(1.035); }
+
+.field-guide { width: min(520px,calc(100vw - 28px)); max-height: min(90dvh, 780px); margin: auto; padding: 0; color: var(--parchment); background: #19191b; border: 1px solid #78614c; box-shadow: 0 18px 90px #08080bd9; }
+.field-guide::backdrop { background: #08090dcb; }
+.guide-inside { padding: clamp(18px, 3vw, 30px); }
+.guide-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.guide-head h2 { margin: 7px 0 0; font: 400 38px/1 var(--display); }
+.guide-tabs { display: flex; gap: 4px; margin: 21px 0 18px; }
+.guide-tabs button { flex: 1; background: #201f20; color: #ccbeab; border: 1px solid #50473c; padding: 10px 0; font: 10px var(--mono); }
+.guide-tabs [aria-pressed='true'] { color: #f2d2b8; background: #512e2c; border-color: #a15d4e; }
+.guide-floor img { width: 100%; display: block; border: 1px solid #4b4038; }
+.guide-enemy { margin: 15px 0 0; color: #bca78d; font-size: 9px; }
+.guide-enemy b { display: inline-block; margin-left: 8px; color: #e4d5ba; }
+.guide-prose { margin: 13px 0 0; color: #dbd0bf; font: 17px/1.5 Georgia, serif; }
+.guide-controls dl { margin: 18px 0; }
+.guide-controls dl div { display: flex; align-items: center; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid #3d3732; }
+.guide-controls dd { margin: 0; }
+.guide-controls kbd { color: #e4c596; font: 11px var(--mono); }
+.guide-note { text-transform: none; letter-spacing: 0; color: #b4a89b; }
+.dungeon-loading { display: grid; height: 100dvh; place-items: center; background: #17171b; color: #d6b890; font: 13px var(--pixel); }
+
+.raid-antechamber { --panel: #211f20; --line: #53473d; --ink: #f0dfc5; --muted: #b9ad9c; --dim: #b0a18f; --flesh: #e2b894; --ground: #151417; background: linear-gradient(90deg,#151419ad,#1514195e), url('/dungeon/threshold.webp') center/cover; }
+.raid-antechamber .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #5e50404d; background: #161518f0; }
+.raid-back { color: #ead8be; text-decoration: none; font: 11px var(--mono); }
+.raid-antechamber .card { background: #1c1b1df5; border: 1px solid #755c45; border-radius: 0; box-shadow: 0 12px 48px #14111399; }
+.raid-antechamber .card h2 { font: 400 44px/1 var(--display); letter-spacing: 0; }
+.raid-antechamber .card .lede { font: 18px/1.5 Georgia,serif; }
+.raid-antechamber .card .btn { border-radius: 0; }
+.raid-antechamber .card .btn-primary { color: #fff0d7; background: #a7453f; border-color: #cc7d67; }
+.raid-antechamber .link { cursor: pointer; background: none; border: none; color: #debd94; font: 11px var(--mono); text-decoration: underline; }
+.raid-recruit .row { gap: 10px; }
+.raid-markers { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; border: 0; margin: 0; }
+.raid-markers legend { color: #c2aa8d; padding: 0 0 8px; font: 10px var(--pixel); }
+.raid-markers label { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid #51463c; cursor: pointer; font-size: 11px; }
+.raid-markers label:has(:checked), .raid-markers label:focus-within { border-color: #d6ab7e; }
+.raid-markers input { position: absolute; opacity: 0; }
+.raid-swatch { width: 9px; height: 9px; }
+.warming .label { font: 13px var(--pixel); }
+.warming .row { gap: 12px; align-items: center; }
+
+@media (min-width: 1700px) { .threshold-inner { min-height: min(66vh,850px); } }
+@media (max-width: 800px) {
+  .menu-bar-inner, .threshold-inner, .atlas-inner { width: calc(100% - 48px); }
+  .menu-bar-inner { min-height: 58px; gap: 28px; }
+  .menu-nav { gap: 18px; }
+  .menu-tools .sound-tool span { display: none; }
+  .threshold-copy { width: min(390px, 66%); }
+  .threshold h1 { font-size: clamp(92px, 15vw, 125px); }
+  .threshold-inner { min-height: 430px; }
+  .atlas-floors { gap: 9px; }
+  .dungeon-menu .atlas-floor { padding: 12px; }
+}
+@media (max-width: 590px) {
+  .menu-bar-inner, .threshold-inner, .atlas-inner { width: calc(100% - 36px); }
+  .menu-bar-inner { min-height: 57px; gap: 12px; align-items: center; }
+  .menu-brand img { width: 26px; height: 26px; }
+  .dungeon-menu .menu-brand { gap: 7px; font-size: 18px; }
+  .menu-nav { margin-left: auto; }
+  .menu-nav button { min-height: 44px; }
+  .menu-nav .menu-nav-active, .menu-tools .full-tool { display: none; }
+  .menu-tools { margin: 0; }
+  .menu-tools .sound-tool { min-width: 42px; min-height: 42px; padding: 0; }
+  .threshold-inner { min-height: clamp(440px, 70svh, 600px); align-items: end; padding: 166px 0 32px; }
+  .threshold-copy { width: 100%; }
+  .threshold h1 { font-size: clamp(92px,24vw,136px); }
+  .threshold-art { object-position: 77% 50%; }
+  .threshold::before { background: linear-gradient(0deg,#111217fa 2%, #101117dc 25%, #10111795 47%, #10111718 72%),linear-gradient(90deg,#10111744,transparent 70%); }
+  .threshold-location { top: 14px; bottom: auto; font-size: 8px; }
+  .threshold-subtitle { font-size: 11px; margin-bottom: 12px; }
+  .threshold-intro { font-size: 16px; max-width: 350px; }
+  .menu-actions { gap: 8px; margin-top: 20px; }
+  .menu-actions :is(a,button) { padding: 0 12px; font-size: 11px; gap: 8px; }
+  .dungeon-atlas { padding: 22px 0; }
+  .atlas-heading { gap: 13px; }
+  .atlas-floors { grid-template-columns: 1fr; gap: 10px; }
+  .dungeon-menu .atlas-floor { min-height: 0; height: 92px; padding: 13px 16px; }
+  .atlas-floor img { object-position: center 27%; }
+  .atlas-floor strong { font-size: 26px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .menu-bar-inner { min-height: 46px; }
+  .threshold-inner { min-height: 292px; padding-block: 17px; }
+  .threshold h1 { font-size: clamp(62px,10vw,100px); }
+  .threshold-subtitle { margin: 3px 0 8px; font-size: 10px; }
+  .threshold-intro { font-size: 15px; line-height: 1.4; max-width: 370px; }
+  .menu-actions { margin-top: 12px; gap: 7px; flex-wrap: nowrap; }
+  .menu-actions :is(a,button) { min-height: 41px; padding: 0 10px; font-size: 10px; gap: 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .threshold-art, .atlas-floor img, .menu-actions :is(a,button) { transform: none !important; transition: none; }
+  .threshold-embers, .threshold-light { display: none; }
+}

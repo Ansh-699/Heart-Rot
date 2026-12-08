@@ -83,7 +83,7 @@ import { CharacterSelect } from './screens/CharacterSelect';
 import { gateOpen } from './screens/Gate';
 import { Leaderboard } from './screens/Leaderboard';
 import { Onboarding, SeatLoader } from './screens/Onboarding';
-import { mySeatSlot, screenOf, useSelect, useStore, type WorldUpdate } from './state/store';
+import { mySeatSlot, screenOf, StoreProvider, useSelect, useStore, type WorldUpdate } from './state/store';
 import { Hud } from './ui/Hud';
 
 /**
@@ -141,7 +141,18 @@ function transientNotice(store: ReturnType<typeof useStore>): {
   };
 }
 
-export default function App() {
+export type RaidWallet = {
+  ready: boolean;
+  authenticated: boolean;
+  login: () => void;
+  logout: () => Promise<void>;
+};
+
+export default function App({ wallet }: { wallet?: RaidWallet }) {
+  return <StoreProvider><RaidGame wallet={wallet} /></StoreProvider>;
+}
+
+function RaidGame({ wallet }: { wallet?: RaidWallet }) {
   const screen = useSelect(screenOf);
   const phase = useSelect((s) => s.arena?.phase ?? PHASE_LOBBY);
   const status = useSelect((s) => s.status);
@@ -251,17 +262,17 @@ export default function App() {
   }, [phase, status, store]);
 
   return (
-    <div className="shell">
-      <Header />
+    <div className={hasStage ? 'shell' : 'shell raid-antechamber'}>
+      <Header inWorld={hasStage} />
       <main className="main">
         {/* The renderer's territory, and now the whole of the main row — see `World`.
             React never touches what is inside it. */}
         {hasStage && <div id="stage" className="stage" role="presentation" ref={setStage} />}
-        {screen === 'onboarding' && <Onboarding />}
+        {screen === 'onboarding' && <Onboarding wallet={wallet} />}
         {/* The landing's one detour: a flag in the store, not a step, so `Back` returns to
             whatever screen the seat and the sign-in already say. */}
         {screen === 'leaderboard' && <Leaderboard />}
-        {screen === 'select' && <CharacterSelect />}
+        {screen === 'select' && <CharacterSelect logout={wallet?.logout} />}
         {/* Between seats — the first join, every rejoin after a verdict or Exit, the wait
             while the Worker warms the next arena: one card and nothing under it. The
             select is not shown again; the marker is on file (`screenOf`), and the card
@@ -298,10 +309,11 @@ export default function App() {
  * `Hud`'s top-left cluster. Two copies of the tick, one 48 px above the other, is this
  * repo's named defect in its smallest possible form.
  */
-function Header() {
+function Header({ inWorld }: { inWorld: boolean }) {
   return (
     <header className="header">
       <h1 className="wordmark">HEARTROT</h1>
+      {!inWorld && <a className="raid-back" href={window.location.pathname}>← Dungeon menu</a>}
     </header>
   );
 }

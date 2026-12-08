@@ -24,7 +24,9 @@
  * next to the measurement that justified it.
  */
 
-@import url('https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+@font-face { font-family: Silkscreen; src: url('/fonts/silkscreen.woff2') format('woff2'); font-display: swap; }
+@font-face { font-family: 'IBM Plex Mono'; src: url('/fonts/ibmplexmono.woff2') format('woff2'); font-display: swap; }
+@font-face { font-family: 'Jacquard 24'; src: url('/fonts/jacquard24.woff2') format('woff2'); font-display: swap; }
 
 :root {
   /*

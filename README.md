@@ -1,6 +1,24 @@
 # HEARTROT
 
-A fully on-chain co-op pixel-art boss raid on Solana **devnet**.
+A pixel-art dungeon RPG with a three-floor solo campaign and a co-op boss raid on Solana devnet.
+
+![An archer dodges the Undying Heart in the Heart Vault](docs/art/shipped/dungeon-descent.webp)
+
+## Solo descent
+
+Enter the Ossuary as an archer. Break the bone sentinels, recover the seal in the Drowned Chapel and face the Undying Heart in the Heart Vault. At each open gate, choose stronger arrows or more vitality. Reaching the next floor saves your gifts and checkpoint in the browser on this device.
+
+| Action | Keyboard |
+| --- | --- |
+| Move | WASD or arrow keys |
+| Fire at the nearest enemy | Hold Space |
+| Dodge | Shift |
+| Use an altar or gate | E |
+| Pause | Escape |
+
+Touchscreens have a movement pad and action buttons. The solo campaign runs locally in the browser and needs no wallet, Worker, or chain connection.
+
+## Co-op raid
 
 10–20 players drop into one dungeon arena and fight a single boss in real time. The boss is
 not a health bar — it is a fused amalgam whose **parts** are its health. Break the thorn
@@ -69,10 +87,21 @@ assets/sprites/      source pixel art
 
 ## Build and run
 
-### Prerequisites
+### Solo campaign
+
+With Node 24 and pnpm 10 installed, run the following from the repository root.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @heartrot/app dev
+```
+
+Open the Vite URL and select **Enter dungeon**. `pnpm build` creates the frontend in `app/dist`.
+
+### Co-op prerequisites
 
 Solana CLI with `cargo build-sbf` (verified against solana-cli 4.2.1 / platform-tools 1.54),
-Rust via rustup (`rust-toolchain.toml` pins the host toolchain), Node ≥ 20.18 and pnpm 10.
+Rust via rustup (`rust-toolchain.toml` pins the host toolchain), Node 24 and pnpm 10.
 
 ### The on-chain half
 
@@ -85,11 +114,12 @@ solana program deploy target/deploy/heartrot.so --url devnet
 
 Put the resulting program id into `PROGRAM_ID` in `worker/wrangler.jsonc`.
 
-### The web half
+### Co-op frontend and Worker
 
 ```sh
 pnpm install
-cp .env.example worker/.dev.vars    # then fill it in; wrangler reads .dev.vars, not .env
+cp .env.example worker/.dev.vars    # populate Worker secrets locally
+cp app/.env.example app/.env        # set the matching public Privy ID for wallet sign-in
 pnpm cf-types                       # generates worker/worker-configuration.d.ts (Env)
 pnpm dev                            # vite on :5173 + wrangler on :8787, /api proxied
 ```
@@ -112,23 +142,16 @@ name.
 
 ---
 
-## Status: scaffold only
+## Verification
 
-Honest accounting, as of 2026-09-01:
+```sh
+pnpm typecheck
+node --test app/src/campaign/descent.test.mjs
+pnpm program:test
+```
 
-| | State |
-|---|---|
-| Workspace, toolchain, package and Cloudflare config | done — this commit |
-| `programs/heartrot` source | **not written.** The manifest exists; `src/` does not, so `cargo build` will not resolve until the program lands |
-| `packages/client` source | **not written** |
-| `app/src`, `worker/src` | **not written** — `pnpm dev` fails until they exist |
-| Devnet deployment | none. `PROGRAM_ID` is empty |
-| Spikes SP1–SP11 in `03-risks-and-build-order.md` | **none run.** SP1 (Pinocchio + ER hello-world) and SP2 (crank CU ceiling) gate everything downstream |
-| Art pipeline | `tools/px2svg.py` and sprites exist; `svg_slice.py` and the hitbox JSON do not |
+The native campaign check requires Node 22.18 or later. The browser check uses Playwright and the repository’s headless Chrome launcher. With Vite running and Google Chrome installed, point `PW_HOME` at a project with Playwright installed.
 
-> **Docs say Anchor; the code is Pinocchio.** `docs/architecture/` was written when the
-> decision was "one plain Anchor program" (D1/D2), and its Rust snippets use `#[account]`
-> and `#[zero_copy]`. The stack was subsequently changed to native Pinocchio 0.11 +
-> `ephemeral-rollups-pinocchio` 0.17. Every *constraint*, account layout, PDA seed, sequence
-> and cost figure in those documents still holds verbatim — only the framework syntax around
-> them does not. The docs have not been amended.
+```sh
+PW_HOME=/path/to/playwright-project node scripts/dungeon-e2e.mjs http://127.0.0.1:5173
+```
