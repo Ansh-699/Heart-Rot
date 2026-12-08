@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { FLOORS, readCheckpoint } from '../campaign/floors';
 import { isMuted, play, setMuted } from '../render/sfx';
 
 const ICONS = {
@@ -8,7 +7,6 @@ const ICONS = {
   sound: 'M1 6h3l4-4v12l-4-4H1zm9-2h1v1h1v6h-1v1h-1v-2h1V6h-1zm3-2h1v2h1v8h-1v2h-1v-3h1V5h-1z',
   mute: 'M1 6h3l4-4v12l-4-4H1zm9-1h1v1h1v1h1V6h1V5h1v2h-1v2h1v2h-1v-1h-1V9h-1v1h-1v1h-1V9h1V7h-1z',
   sword: 'M11 1h4v4L8 12l1 1-1 1-2-2-3 3-2-2 3-3-2-2 1-1 2 2z',
-  people: 'M3 2h4v4H3zm6 1h3v4H9zM1 9h2V8h4v1h2v5H1zm9-1h2v1h2v4h-4z',
   arrow: 'M2 7h9V5H9V3h2v2h2v2h2v2h-2v2h-2v2H9v-2h2V9H2z',
   corners: 'M1 1h5v2H3v3H1zm9 0h5v5h-2V3h-3zM1 10h2v3h3v2H1zm12 0h2v5h-5v-2h3z',
   steps: 'M1 12h4V9h3V6h3V3h4v10H1z',
@@ -20,10 +18,13 @@ function Icon({ name }: { name: keyof typeof ICONS }) {
   return <svg className="menu-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" shapeRendering="crispEdges"><path d={ICONS[name]} fillRule="evenodd" /></svg>;
 }
 
-const LORE = [
-  'The first burial hall was cut straight into the rock. Its sentinels still walk between the tombs. Bait their lunge, then loose an arrow while they recover.',
-  'Black water swallowed the lower chapel long ago. Its wardens still sing through the stone. Keep moving across their line of fire as you make for the seal.',
-  'Roots thread the last vault and the heart at their center still stirs. Watch the gaps between its volleys and leave the marked stone before it strikes.',
+const GATES = [
+  { name: 'Easy', position: 'West gate', art: '/dungeon/floor-1.webp', hue: '#ecb671',
+    guide: 'Take the left arch to learn the fight. Aim for the thorn clusters first. Each one you break takes a source of incoming fire off the field.' },
+  { name: 'Medium', position: 'Center gate', art: '/dungeon/floor-2.webp', hue: '#80dccc',
+    guide: 'The center arch gives the Heartrot a tougher core. Spread out across the dais, then stop long enough to charge a beam when the volleys pass.' },
+  { name: 'Hard', position: 'East gate', art: '/dungeon/floor-3.webp', hue: '#fa8b92',
+    guide: 'Behind the right arch, slams hit harder and the furious boss fires wider volleys. Break the shell together and focus the exposed core.' },
 ] as const;
 
 type Page = 'controls' | number;
@@ -32,31 +33,31 @@ function FieldGuide({ initial, onClose }: { initial: Page; onClose: () => void }
   const el = useRef<HTMLDialogElement>(null);
   const [page, setPage] = useState<Page>(initial);
   useEffect(() => { el.current?.showModal(); }, []);
-  const floor = typeof page === 'number' ? FLOORS[page] : undefined;
+  const gate = typeof page === 'number' ? GATES[page] : undefined;
   return (
     <dialog className="field-guide" ref={el} aria-labelledby="guide-title" onClose={onClose}
       onClick={(e) => { if (e.target === e.currentTarget) el.current?.close(); }}>
       <div className="guide-inside">
         <div className="guide-head">
-          <div><p className="menu-kicker"><Icon name="book" /> Field guide</p><h2 id="guide-title">{floor?.name ?? 'Surviving the descent'}</h2></div>
+          <div><p className="menu-kicker"><Icon name="book" /> Field guide</p><h2 id="guide-title">{gate ? gate.position : 'Surviving the raid'}</h2></div>
           <button className="menu-tool" aria-label="Close field guide" onClick={() => el.current?.close()}><Icon name="close" /></button>
         </div>
         <nav className="guide-tabs" aria-label="Guide sections">
           <button aria-pressed={page === 'controls'} onClick={() => setPage('controls')}>Controls</button>
-          {FLOORS.map((f, i) => <button key={f.name} aria-pressed={page === i} aria-label={f.name} onClick={() => setPage(i)}>Floor {f.numeral}</button>)}
+          {GATES.map((gate, i) => <button key={gate.name} aria-pressed={page === i} onClick={() => setPage(i)}>{gate.name}</button>)}
         </nav>
-        {floor && typeof page === 'number' ? (
+        {gate ? (
           <div className="guide-floor">
-            <img src={floor.art} alt={floor.name + ' dungeon chamber'} />
-            <p className="guide-enemy">Encounter <b>{floor.enemy}</b></p>
-            <p className="guide-prose">{LORE[page]}</p>
+            <img src={gate.art} alt="" />
+            <p className="guide-enemy">Difficulty <b>{gate.name}</b></p>
+            <p className="guide-prose">{gate.guide}</p>
           </div>
         ) : (
           <div className="guide-controls">
-            <p className="guide-prose">Clear the first two chambers and choose a gift at each gate. In the Drowned Chapel, recover the seal to open the way. Reaching a new floor saves your descent on this device.</p>
-            <dl>{[['Move', 'WASD / Arrows'], ['Fire bow', 'Hold Space'], ['Dodge', 'Shift'], ['Heartburst super', 'Q'], ['Interact', 'E'], ['Pause', 'Esc']].map(([action, key]) =>
+            <p className="guide-prose">Walk north from the raid hall. The first player through a gate sets the difficulty for everyone in that fight. The south stair leads to the archery range.</p>
+            <dl>{[['Move', 'WASD / Arrows'], ['Fire bow', 'Tap Space'], ['Charge beam', 'Hold still + release Space'], ['Dodge', 'Shift'], ['Heartburst', 'Q at full charge'], ['Transaction log', 'Backtick']].map(([action, key]) =>
               <div key={action}><dt>{action}</dt><dd><kbd>{key}</kbd></dd></div>)}</dl>
-            <p className="guide-note">Chain arrow hits or dodge just as an attack lands to build charge. At 100%, press Q or tap Heartburst to strike nearby enemies and clear incoming bolts.</p>
+            <p className="guide-note">On touchscreens, drag on the left to move and hold on the right to draw. In raids with Dodge and Heartburst on the action bar, land hits or dodge a hit at the last moment to charge your burst.</p>
           </div>
         )}
       </div>
@@ -64,12 +65,11 @@ function FieldGuide({ initial, onClose }: { initial: Page; onClose: () => void }
   );
 }
 
-export function DungeonMenu({ onEnter }: { onEnter: () => void }) {
+export function DungeonMenu() {
   const [guide, setGuide] = useState<Page | null>(null);
   const [muted, updateMuted] = useState(isMuted);
   const [full, setFull] = useState(() => Boolean(document.fullscreenElement));
   const [screenError, setScreenError] = useState('');
-  const checkpoint = readCheckpoint().length;
   const hero = useRef<HTMLElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -127,13 +127,13 @@ export function DungeonMenu({ onEnter }: { onEnter: () => void }) {
           <div className="threshold-embers" aria-hidden="true">{Array.from({ length: 14 }, (_, i) => <i key={i} style={{ '--n': i, left: (5 + (i * 37) % 92) + '%', bottom: ((i * 19) % 38) + '%' } as CSSProperties} />)}</div>
           <div className="threshold-inner">
             <div className="threshold-copy">
-              <p className="menu-kicker hero-kicker"><span className="ornament" /> Dark fantasy action RPG</p>
+              <p className="menu-kicker hero-kicker"><span className="ornament" /> Co-op dungeon RPG · Solana devnet</p>
               <h1 id="game-name" aria-label="Heartrot">Heart<span>rot</span></h1>
               <p className="threshold-subtitle">The Dungeon Below</p>
-              <p className="threshold-intro">Something still beats beneath the chapel. Descend through three cursed floors and silence the Undying Heart.</p>
+              <p className="threshold-intro">Something still beats below the raid hall. Draw your bow, break its thorn-covered armor, and strike the heart with your party.</p>
               <div className="menu-actions">
-                <button className="descend-action" onClick={() => { play('door'); onEnter(); }}><Icon name="sword" /> {checkpoint ? 'Continue descent' : 'Enter dungeon'} <Icon name="arrow" /></button>
-                <a className="raid-action" href="?mode=raid"><Icon name="people" /> Co-op raid</a>
+                <a className="descend-action" href="?mode=raid" onClick={() => play('door')}><Icon name="sword" /> Enter raid <Icon name="arrow" /></a>
+                <button className="raid-action" onClick={() => setGuide('controls')}><Icon name="book" /> How to play</button>
               </div>
             </div>
             <div className="threshold-location"><Icon name="pin" /> The Threshold</div>
@@ -141,11 +141,11 @@ export function DungeonMenu({ onEnter }: { onEnter: () => void }) {
         </section>
         <section className="dungeon-atlas" id="dungeon-atlas" aria-labelledby="atlas-title">
           <div className="atlas-inner">
-            <div className="atlas-heading"><h2 id="atlas-title"><Icon name="steps" /> Dungeon atlas</h2><span className="atlas-rule" /><span className="atlas-count">03 floors</span></div>
-            <div className="atlas-floors">{FLOORS.map((f, i) => (
-              <button className="atlas-floor" key={f.name} onClick={() => setGuide(i)} aria-label={'Explore ' + f.name} style={{'--floor-accent': f.hue} as CSSProperties}>
+            <div className="atlas-heading"><h2 id="atlas-title"><Icon name="steps" /> Dungeon atlas</h2><span className="atlas-rule" /><span className="atlas-count">3 difficulty gates</span></div>
+            <div className="atlas-floors">{GATES.map((f, i) => (
+              <button className="atlas-floor" key={f.name} onClick={() => setGuide(i)} aria-label={f.position + ', ' + f.name} style={{'--floor-accent': f.hue} as CSSProperties}>
                 <img src={f.art} alt="" />
-                <span className="atlas-floor-copy"><span className="atlas-number">Floor {f.numeral}</span><strong>{f.name}</strong></span>
+                <span className="atlas-floor-copy"><span className="atlas-number">{f.position}</span><strong>{f.name}</strong></span>
                 <span className="atlas-arrow"><Icon name="arrow" /></span>
               </button>
             ))}</div>

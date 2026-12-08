@@ -1,97 +1,102 @@
-// Use the same Chrome / PW_HOME setup as dungeon-e2e.mjs. Repeat on each build.
-// node scripts/dungeon-frames.mjs http://127.0.0.1:8787
-// DISPLAY=:0 HEADED=1 node scripts/dungeon-frames.mjs http://127.0.0.1:8787
-import { strict as assert } from 'node:assert';
-import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
-import { launchQuiet } from './spike/launch.mjs';
+// Use the Chrome / offline SBF setup in dungeon-e2e.mjs. HEADED=1 measures off-screen X11.
+// PW_HOME=/path/to/playwright-install node scripts/dungeon-frames.mjs http://127.0.0.1:5173
+import assert from 'node:assert/strict';
+import { enterWestGate, joinGuest, openBrowser, startSandbox, waitFor } from './raid-sandbox.mjs';
 
-const require = createRequire(process.env.PW_HOME ? resolve(process.env.PW_HOME, 'package.json') : import.meta.url);
-const { chromium } = require('playwright');
-const url = new URL(process.argv[2] || 'http://127.0.0.1:8787');
-url.searchParams.set('mode', 'solo');
-const headed = process.env.HEADED === '1';
-const browser = await launchQuiet(chromium, { headless: !headed, args: headed ? ['--ozone-platform=x11'] : [] });
-const percentile = (xs, q) => xs[Math.ceil(xs.length * q) - 1];
-const round = (n) => Math.round(n * 100) / 100;
-function intervals(ms) {
+const url = process.argv[2] || 'http://127.0.0.1:5173';
+const percentile = (values, fraction) => values[Math.ceil(values.length * fraction) - 1];
+const round = n => Math.round(n * 100) / 100;
+function sample(ms) {
   return new Promise((resolve) => {
-    let start = 0, last = 0;
-    let wasCasting = false, casts = 0;
-    let hidden = document.hidden, blurred = false;
+    let start, previous, hidden = document.hidden, blurred = false;
     const frames = [];
-    const burstState = document.querySelector('.dc-burst-state');
     const onVisibility = () => { hidden ||= document.hidden; };
     const onBlur = () => { blurred = true; };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
-    function sample() {
+    function frame() {
       const now = performance.now();
-      if (last) frames.push(now - last);
-      else start = now;
-      last = now;
-      const casting = burstState?.textContent === 'Unleashed';
-      if (casting && !wasCasting) casts++;
-      wasCasting = casting;
-      if (now - start < ms) requestAnimationFrame(sample);
+      if (previous === undefined) start = now;
+      else frames.push(now - previous);
+      previous = now;
+      if (now - start < ms) requestAnimationFrame(frame);
       else {
         document.removeEventListener('visibilitychange', onVisibility);
         window.removeEventListener('blur', onBlur);
-        resolve({ frames, casts, hidden, blurred, duration: now - start });
+        resolve({ frames, hidden, blurred, duration: now - start });
       }
     }
-    requestAnimationFrame(sample);
+    requestAnimationFrame(frame);
   });
 }
 
+const browser = await openBrowser();
 try {
   const session = await browser.newBrowserCDPSession();
   const { gpu } = await session.send('SystemInfo.getInfo');
-  console.log(JSON.stringify({ chrome: browser.version(), mode: headed ? 'offscreen X11' : 'headless',
-    renderer: gpu.auxAttributes.glRenderer, canvasAcceleration: gpu.featureStatus['2d_canvas'] }));
+  console.log(JSON.stringify({ chrome: browser.version(), mode: process.env.HEADED === '1' ? 'offscreen X11' : 'headless',
+    renderer: gpu.auxAttributes.glRenderer, raster: gpu.featureStatus.rasterization }));
   for (const [width, height, dpr] of [[1440, 900, 1], [2560, 1440, 1], [390, 844, 2]]) {
-    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: dpr, hasTouch: width < 500 });
-    await page.addInitScript(() => localStorage.setItem('heartrot.descent.gifts.v1', '["vitality","vitality"]'));
-    await page.goto(url.href, { waitUntil: 'load' });
-    const health = page.getByRole('meter', { name: 'Boss health' });
-    await health.waitFor();
-    await page.waitForFunction(() => document.querySelector('.dc-painting')?.naturalWidth > 0);
-    const startHp = Number(await health.getAttribute('value'));
-    const backing = () => page.locator('.dc-field canvas').evaluate((c) => [c.width, c.height]);
-    const initialCanvas = await backing();
-    const idle = (await page.evaluate(intervals, 900)).frames.sort((a,b) => a-b);
-    const nominal = percentile(idle, .5);
-    await page.keyboard.down('Space');
-    const measurement = page.evaluate(intervals, 6000);
-    for (const direction of ['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown']) {
-      await page.keyboard.down(direction);
-      await page.keyboard.press('Shift');
+    const sandbox = await startSandbox({ partHp: 2000 });
+    let page, peer;
+    try {
+      page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: dpr, isMobile: width < 500, hasTouch: width < 500 });
+      peer = await browser.newPage({ viewport: { width: 480, height: 720 } });
+      await joinGuest(peer, url, sandbox, 0);
+      await enterWestGate(peer, sandbox, 0);
+      await joinGuest(page, url, sandbox, 1);
+      await enterWestGate(page, sandbox, 1);
+      await page.getByLabel('seat 0, in the pit').waitFor({ state: 'attached' });
+      // Leave the second archer standing in the pit. Its render loop must not consume
+      // GPU time in a single-device measurement. This fixture has no idle seat sweeper.
+      await peer.close();
+      peer = null;
+      const body = page.getByRole('img', { name: /^Boss arena, tick/ });
+      const scene = await body.boundingBox();
+      assert(scene && scene.width > 0 && scene.height > 0);
+      const charge = page.getByRole('meter', { name: 'Heartburst charge' });
+      for (let n = 0; n < 12 && await charge.evaluate(el => el.value) < 100; n++) {
+        const tick = await sandbox.advanceTicks(9);
+        await page.getByRole('img', { name: new RegExp('Boss arena, tick ' + tick + ',') }).waitFor();
+        await page.keyboard.press('Space');
+        await waitFor(async () => (await sandbox.slot(1)).lastShotTick === tick, 'combat warm-up shot');
+      }
+      assert.equal(await charge.evaluate(el => el.value), 100);
+      const idle = await page.evaluate(sample, 900);
+      const baseline = percentile(idle.frames.sort((a, b) => a - b), .5);
+      const initial = await sandbox.slot(1);
+      const measure = page.evaluate(sample, 6000);
       await page.keyboard.press('q');
-      await page.waitForTimeout(1500);
-      await page.keyboard.up(direction);
+      for (const direction of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+        await page.keyboard.down(direction);
+        try {
+          await page.keyboard.down('Space');
+          if (direction === 'ArrowLeft') await page.keyboard.press('Shift');
+          for (let n = 0; n < 9; n++) {
+            await sandbox.advanceTicks(2);
+            await page.waitForTimeout(145);
+          }
+        } finally {
+          await page.keyboard.up('Space');
+          await page.keyboard.up(direction);
+        }
+      }
+      const { frames, hidden, blurred, duration } = await measure;
+      const latest = await sandbox.slot(1);
+      const txs = await sandbox.transactions(1);
+      assert(latest.lastMoveSeq > initial.lastMoveSeq && latest.damageDealt > initial.damageDealt, 'combat sample lacks accepted movement or damage');
+      assert(txs.some(tx => tx.data[0] === 18 && tx.data[2] === 1), 'combat sample lacks a confirmed Heartburst');
+      assert(!hidden && !blurred, 'invalid sample: the page lost visibility or focus');
+      assert.deepEqual(sandbox.errors, []);
+      frames.sort((a, b) => a - b);
+      console.log(JSON.stringify({ width, height, dpr, scene, frames: frames.length, fps: round(frames.length * 1000 / duration),
+        idleMedianMs: round(baseline), frameP50Ms: round(percentile(frames, .5)), frameP95Ms: round(percentile(frames, .95)),
+        worstMs: round(frames.at(-1)), over25msPct: round(frames.filter(ms => ms > 25).length * 100 / frames.length),
+        confirmedDamage: latest.damageDealt - initial.damageDealt, acceptedMoveSequence: [initial.lastMoveSeq, latest.lastMoveSeq] }));
+    } finally {
+      await peer?.close();
+      await page?.close();
+      await sandbox.close();
     }
-    await page.keyboard.up('Space');
-    const { frames, casts, hidden, blurred, duration } = await measurement;
-    let tailMs = 0, tailCount = 0;
-    for (let n = frames.length - 1; n >= 0 && tailMs < 2000; n--) {
-      tailMs += frames[n];
-      tailCount++;
-    }
-    frames.sort((a,b) => a-b);
-    const hp = Number(await health.getAttribute('value'));
-    const canvas = await backing();
-    const hasHeartburst = await page.getByRole('button', { name: 'Heartburst', exact: true }).count() > 0;
-    console.log(JSON.stringify({ viewport: [width,height], dpr, initialCanvas, canvas, frames: frames.length,
-      fps: round(frames.length * 1000 / duration), lastTwoSecondsFps: round(tailCount * 1000 / tailMs),
-      heartbursts: casts, bossHp: [startHp,hp], hidden, blurred, worstFrameMs: round(frames.at(-1)),
-      idleMedianMs: round(nominal), frameP50Ms: round(percentile(frames,.5)), frameP95Ms: round(percentile(frames,.95)),
-      slowThresholdMs: round(nominal*1.5), slowPct: round(frames.filter(x=>x>nominal*1.5).length*100/frames.length),
-      over25msPct: round(frames.filter(x=>x>25).length*100/frames.length) }));
-    assert(!hidden && !blurred, 'invalid sample: the page lost visibility or focus during combat');
-    assert(hp < startHp && hp > 0, 'invalid sample: live boss combat must deal damage throughout the run');
-    assert(!hasHeartburst || casts > 0, 'invalid sample: this build supports Heartburst but the cast did not render');
-    await page.close();
   }
-} finally {
-  await browser.close();
-}
+} finally { await browser.close(); }

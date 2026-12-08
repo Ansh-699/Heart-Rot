@@ -49,6 +49,12 @@ import {
 import { ARENA_UNITS } from './sprites';
 import { VIEW_LOBBY } from './viewport';
 
+import ossuary from './rooms/portal-1.webp';
+import chapel from './rooms/portal-2.webp';
+import vault from './rooms/portal-3.webp';
+
+const portals = [ossuary, chapel, vault];
+
 /** A painting placed at its generated world rect. */
 const painting = (img: ImgRect): ReactElement => (
   <image
@@ -96,8 +102,13 @@ export const WAITING: ReactElement = (
         them), so the passage's LIFT shows the doorway walked through open. Three nodes, by
         contract, told apart by tier. */}
     {GATE_IMGS.map((img, tier) => (
-      <g key={tier} className="gate-portcullis" data-tier={tier}>
-        {painting(img)}
+      <g key={tier}>
+        <svg x={img.x} y={img.y} width={img.w} height={img.h} viewBox="0 0 100 100" preserveAspectRatio="none">
+          <defs><clipPath id={`raid-arch-${tier}`}><path d="M5 96V48a45 43 0 0 1 90 0v48z"/></clipPath></defs>
+          <image href={portals[tier]} width="100" height="100" preserveAspectRatio="xMidYMin slice"
+            clipPath={`url(#raid-arch-${tier})`} opacity=".77"/>
+        </svg>
+        <g className="gate-portcullis" data-tier={tier} style={{ mixBlendMode: 'screen' }}>{painting(img)}</g>
       </g>
     ))}
     {LOBBY_GATES.map((gate) => (

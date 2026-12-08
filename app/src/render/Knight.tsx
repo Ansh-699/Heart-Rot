@@ -32,26 +32,20 @@
  * notification — 68.4% of the `Players` stream during a fight carries no position change,
  * and the Magic Router delivers every one of them twice — diffs to nothing. See `advance`.
  *
- * The art is `archer.png`, one atlas for every skin, facing and pose (`tools/archer_sheet.py`
- * through `tools/gen_knights.py`). Each sprite is a nested `<svg viewBox={frame}>` around
+ * The high-resolution ranger atlas supplies the shared body, walk and release frames. Each sprite is a nested `<svg viewBox={frame}>` around
  * one `<image>` of the whole atlas: the viewBox is the crop, so there is no `<defs>`, no
  * `clipPath`, and one decoded bitmap for all twenty seats.
  */
 import { memo, useEffect, useRef, useState, type CSSProperties, type Ref } from 'react';
 
-import { MAP_TILE, type PlayerSlot, type ShotTier,
+import { MAP_TILE, decodeAim, type PlayerSlot, type ShotTier,
   ZONE_ARENA,
 } from '@heartrot/client';
 
-import { holdMsFor } from '../input/controls';
+import { dirFromVector, holdMsFor } from '../input/controls';
 import {
-  ARCHER_ATLAS,
-  ATLAS_H,
-  ATLAS_W,
-  FRAMES,
   KNIGHT_SKINS,
   type Dir,
-  type FrameKey,
   type Pose,
   type SkinId,
 } from './knights.gen';
@@ -111,19 +105,6 @@ export function knightDrawOrder(slots: readonly PlayerSlot[]): PlayerSlot[] {
 // ---------------------------------------------------------------------------
 // Geometry
 // ---------------------------------------------------------------------------
-
-/**
- * `PlayerSlot.x/.y` land at the canvas centre, so each sprite sits at a static negative
- * offset and nothing is computed per frame. Written as `-(w >> 1)` rather than copied from
- * `gen_hitboxes.py`'s `-round(w/2)`: Python rounds bankers' at .5 and the parity of an odd
- * canvas is exactly what this depends on.
- *
- * Flipped, the offset is the *other* half — `-(w - (w >> 1))` — which is what keeps a
- * mirrored archer standing in the same place as an unmirrored one instead of one unit left.
- */
-function anchorX(w: number, flip: boolean): number {
-  return flip ? -(w - (w >> 1)) : -(w >> 1);
-}
 
 /** Feet-level chrome: the shadow, the local ring and the charge arcs sit here. */
 const FEET_Y = 20;
@@ -294,26 +275,19 @@ const SUPER_GLOW_OPACITY = 0.3;
 /** One flash of that silhouette when tier 2 lands. */
 const SUPER_FLASH_MS = 180;
 
-/** One frame of the atlas at a local offset. The viewBox is the crop. */
-export function Sprite({
-  frame,
-  x,
-  y,
-  opacity,
-  ref,
-}: {
-  frame: FrameKey;
-  x: number;
-  y: number;
-  opacity?: number;
-  ref?: Ref<SVGSVGElement>;
+/** The same foot pivot in every 256px frame keeps the sprite on the on-chain seat. */
+const TINTS = ['hue-rotate(185deg) brightness(1.24)', 'hue-rotate(20deg) brightness(1.14)', 'hue-rotate(110deg) brightness(1.2)'];
+export function RaiderSprite({ dir = 's', pose = 'idle', skin, flash = false, opacity, ref }: {
+  dir?: Dir; pose?: Pose; skin: SkinId; flash?: boolean; opacity?: number; ref?: Ref<SVGSVGElement>;
 }) {
-  const [fx, fy, w, h] = FRAMES[frame];
-  return (
-    <svg ref={ref} x={x} y={y} width={w} height={h} viewBox={`${fx} ${fy} ${w} ${h}`} opacity={opacity}>
-      <image href={ARCHER_ATLAS} width={ATLAS_W} height={ATLAS_H} />
-    </svg>
-  );
+  const row = dir === 'n' || dir === 'ne' ? 0 : dir === 'e' ? 1 : 2;
+  const bow = pose === 'draw' || pose.startsWith('charge') || pose === 'loose';
+  const col = bow ? 2 : pose === 'walk1' || pose === 'walk3' ? 1 : 0;
+  return <svg ref={ref} x={-23} y={-24} width={46} height={46} viewBox={`${col * 256} ${row * 256} 256 256`}
+    opacity={opacity} overflow="hidden" transform={pose === 'fallen' ? 'rotate(-77 0 18)' : undefined}>
+    <image href="/dungeon/ranger.webp" width={768} height={768}
+      style={{ imageRendering: 'auto', filter: flash ? 'brightness(0) invert(1)' : TINTS[skin] }} />
+  </svg>;
 }
 
 function KnightBody({ slot, mine = false, reduced = false, targeted = false }: KnightProps) {
@@ -339,7 +313,8 @@ function KnightBody({ slot, mine = false, reduced = false, targeted = false }: K
   // `controls.ts`'s hold edge, verbatim: null released, 0 drawing, 1 charged, 2 super.
   const [hold, setHold] = useState<ShotTier | null>(null);
 
-  const { dir, flip } = dirOf(w.facing);
+  const aim = loose && slot.lastShotTick !== 0 ? decodeAim(slot.classAim) : null;
+  const { dir, flip } = dirOf(aim ? dirFromVector(aim[0], aim[1]) : w.facing);
   const skin = skinOf(slot.skinId);
   const pose: Pose = dead
     ? 'fallen'
@@ -352,11 +327,6 @@ function KnightBody({ slot, mine = false, reduced = false, targeted = false }: K
           : standing
             ? 'idle'
             : walkPose(w.d);
-  // Both offsets come off the frame's own rect: `fallen` is transposed, so hard-coding
-  // the standing canvas would lay the corpse five units below its own shadow.
-  const [, , pw, ph] = FRAMES[`${skin}-${dir}-${pose}`];
-  const ox = anchorX(pw, flip);
-  const oy = -(ph >> 1);
   const flipT = flip ? 'scale(-1,1)' : undefined;
 
   const bodyRef = useRef<SVGGElement | null>(null);
@@ -537,6 +507,10 @@ function KnightBody({ slot, mine = false, reduced = false, targeted = false }: K
   return (
     <>
       <ellipse cy={FEET_Y} rx={11} ry={4} fill={PAL.outline} opacity={0.45} />
+      {!mine && !dead && <g aria-hidden="true">
+        <ellipse cy={FEET_Y} rx={14} ry={5} fill="none" stroke={KEYLINE} strokeWidth={3.4}/>
+        <ellipse cy={FEET_Y} rx={14} ry={5} fill="none" stroke={KNIGHT_SKINS[skin]} strokeWidth={1.8}/>
+      </g>}
 
       {/* Cue 2 of 3 for finding yourself. Two tones, wide dark under narrow bright, because
           one of the two has to be winning on every ground the ring can land on: `#eafff4`
@@ -589,15 +563,9 @@ function KnightBody({ slot, mine = false, reduced = false, targeted = false }: K
       <g ref={bodyRef} opacity={dead ? 0.55 : 1}>
         {/* One flip for the whole stack: every sprite in it shares the facing. */}
         <g transform={flipT}>
-          {/* The rim: the halo baked in the skin's own rim colour, first so the body covers
-              everything but the boundary. The corpse gets the transposed one. */}
-          <Sprite frame={`halo${skin}-${dir}-${pose}`} x={ox} y={oy} />
-          <Sprite frame={`${skin}-${dir}-${pose}`} x={ox} y={oy} />
-          {drawn && <Sprite ref={glowRef} frame={`${skin}-${dir}-charge1`} x={ox} y={oy} opacity={hold === 2 ? 1 : 0} />}
-          {hold === 2 && !dead && (
-            <Sprite frame={`sil-${dir}-${pose}`} x={ox} y={oy} opacity={SUPER_GLOW_OPACITY} />
-          )}
-          <Sprite ref={flashRef} frame={`sil-${dir}-${pose}`} x={ox} y={oy} opacity={0} />
+          <RaiderSprite dir={dir} pose={pose} skin={skin} />
+          {drawn && <RaiderSprite ref={glowRef} dir={dir} pose="charge1" skin={skin} flash opacity={hold === 2 ? SUPER_GLOW_OPACITY : 0}/>}
+          <RaiderSprite ref={flashRef} dir={dir} pose={pose} skin={skin} flash opacity={0} />
         </g>
         {/* The ordnance splat, `tools/gen_ordnance.py`'s 18 px `#ord-hit`, centred on the
             hit circle. A symbol with a viewBox needs its size on the `<use>`. */}
@@ -805,17 +773,7 @@ if (import.meta.env.DEV) {
   // the Worker range-checks it. It must degrade to skin 0, not throw inside twenty seats.
   ok(skinOf(200) === 0 && skinOf(-1) === 0 && skinOf(2) === 2, 'an out-of-range skin clamps');
 
-  // The frame table: every standing frame is the canvas, the corpse is its transpose, and
-  // the rim shares its pose's box. Getting this wrong lays the corpse's outline across its
-  // own body.
-  ok(FRAMES['0-s-idle'][2] === 33 && FRAMES['0-s-idle'][3] === 42, 'the standing canvas');
-  ok(FRAMES['1-e-fallen'][2] === 42 && FRAMES['1-e-fallen'][3] === 33, 'the corpse is transposed');
-  ok(FRAMES['halo2-n-walk3'][3] === FRAMES['2-n-walk3'][3], 'the halo shares its pose box');
-  ok(FRAMES['sil-se-loose'][2] === FRAMES['sil-se-fallen'][3], 'the flash follows the same rule');
 
-  // The odd canvas is what makes the mirror lossless; the two halves must differ by one or
-  // a flipped archer stands one unit off from an unflipped one.
-  ok(anchorX(33, false) === -16 && anchorX(33, true) === -17, 'the flip pivot');
 
   // Ascending y, ties on seat — anything else swaps two level archers every notification.
   const order = knightDrawOrder([

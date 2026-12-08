@@ -184,7 +184,7 @@ pub fn lobby_spawn(seat: u8) -> (i16, i16) {
 /// bytes.
 ///
 /// Every field left implicit is correct at zero: `facing` 0 is north, `last_move_seq` 0 is
-/// "no input yet", `respawn_at_tick` is reserved and always 0, `damage_dealt` and
+/// "no input yet", combat starts uncharged, `damage_dealt` and
 /// `deaths` start a leaderboard row at nothing, and both
 /// rate-limit stamps start at 0 — legal under the `!=` rule in [`move_clock`], which can
 /// only collide in the one slot/tick where the clock also reads 0.
@@ -520,6 +520,27 @@ fn banked(last: u32, now: u32) -> u32 {
     } else {
         now
     }
+}
+
+/// Walking and dodging share walls, the zone bounds, the raised dais, and the boss body.
+fn next_step(slot: &PlayerSlot, dx: i16, dy: i16) -> Option<(i16, i16)> {
+    let nx = slot.x.saturating_add(dx).clamp(0, MAP_MAX_XY);
+    let ny = slot.y.saturating_add(dy).clamp(0, MAP_MAX_XY);
+    (!is_wall(nx, ny) && may_move_to(slot.zone, slot.y, ny)
+        && may_stand_step(slot.zone, (slot.x, slot.y), (nx, ny))).then_some((nx, ny))
+}
+
+/// A dodge uses ordinary collision for each tile and restarts the weapon hold clock.
+pub(super) fn dash(slot: &mut PlayerSlot, now: u32) {
+    let dir = slot.facing & 7;
+    let (dx, dy) = MOVE_STEP[dir as usize];
+    for _ in 0..2 {
+        let Some((x, y)) = next_step(slot, dx, dy) else { break; };
+        slot.x = x;
+        slot.y = y;
+    }
+    slot.facing = dir;
+    slot.last_move_tick = now;
 }
 
 /// Land an accepted step on the seat: position, body direction, the client's sequence
@@ -910,24 +931,7 @@ pub fn move_player(
     // Walls are the real dungeon out of `crate::map`, not a border ring: a corridor
     // mouth or a pillar rejects the step here exactly as the client's copy of the same
     // generated grid predicted it would.
-    let nx = slot.x.saturating_add(dx).clamp(0, MAP_MAX_XY);
-    let ny = slot.y.saturating_add(dy).clamp(0, MAP_MAX_XY);
-    // Three barriers, one refusal. Walls are the real dungeon; the zone box is the pit
-    // ceiling and floor, which cannot be walls without killing every ray in the column
-    // (see `zone_box`); the dais and the boss's body are the same argument one level
-    // finer (see `standable`). They share `BlockedByWall` deliberately: the client
-    // mirrors `PIT_TOP`/`PIT_BOT` and `DAIS` out of the same generated `map` module and
-    // the body out of the same generated `hitboxes`, and predicts every refusal
-    // identically, so a second error code would distinguish nothing a client could not
-    // already see, and a legal-looking move the chain rejects is this project's signature
-    // misdiagnosis.
-    if is_wall(nx, ny)
-        || !may_move_to(slot.zone, slot.y, ny)
-        || !may_stand_step(slot.zone, (slot.x, slot.y), (nx, ny))
-    {
-        return Err(HeartrotError::BlockedByWall.into());
-    }
-
+    let (nx, ny) = next_step(slot, dx, dy).ok_or(HeartrotError::BlockedByWall)?;
     commit_move(slot, dir, (nx, ny), seq, banked(slot.last_move_tick, now));
     Ok(())
 }
@@ -1090,7 +1094,10 @@ pub fn enter_gate(
     // charged-shot flag, so nobody walks into the pit with a charged arrow drawn.
     slot.facing = 0;
     slot.hp = slot.hp_max;
-    slot.respawn_at_tick = 0;
+    slot.raid_charge = 0;
+    slot.hit_streak = 0;
+    slot.gifts_event = 0;
+    slot.dodge_state = 0;
     // The practice stamp goes with the waiting area. `shoot::practice` leaves an ER SLOT
     // here — ~569 million against an arena tick that never reaches 4,000 — and the fight's
     // limiter compares this field to the tick, so carrying it through the gate would
@@ -1200,6 +1207,29 @@ mod tests {
     /// The idle clock has to start at the claim, or a seat nobody ever moved is
     /// indistinguishable from one abandoned an hour ago and the sweep that frees
     /// abandoned seats has nothing to measure.
+    #[test]
+    fn a_dodge_stops_on_the_last_walkable_tile_without_acknowledging_another_move() {
+        for ty in 0..MAP_TILES {
+            for tx in 0..MAP_TILES {
+                let (x,y) = (tx as i16 * TILE + TILE / 2, ty as i16 * TILE + TILE / 2);
+                if !standable(ZONE_ARENA, x, y) { continue; }
+                for (dir, &(dx,dy)) in MOVE_STEP.iter().enumerate() {
+                    let mut slot = PlayerSlot { zone: ZONE_ARENA, x, y, facing: dir as u8,
+                        last_move_seq: 7, ..PlayerSlot::zeroed() };
+                    let Some(first) = next_step(&slot, dx, dy) else { continue; };
+                    if first == (x,y) { continue; }
+                    let beyond = PlayerSlot { x: first.0, y: first.1, ..slot };
+                    if next_step(&beyond, dx, dy).is_some() { continue; }
+                    dash(&mut slot, 500);
+                    assert_eq!((slot.x,slot.y),first);
+                    assert_eq!((slot.last_move_seq,slot.last_move_tick),(7,500));
+                    return;
+                }
+            }
+        }
+        panic!("expected a walkable tile next to an arena boundary");
+    }
+
     #[test]
     fn a_claimed_seat_carries_the_slot_it_was_taken_in() {
         let mut slot = PlayerSlot::zeroed();
@@ -1353,7 +1383,7 @@ mod tests {
         used.hp = 0;
         used.deaths = 9;
         used.damage_dealt = 12_345;
-        used.respawn_at_tick = 700;
+        used.raid_charge = 70;
         used.last_move_tick = 700;
         used.last_shot_tick = 699;
         used.last_move_seq = 4_000;
@@ -1382,7 +1412,7 @@ mod tests {
         claim_seat(&mut fresh, 3, 7, 1, [1u8; 32], [2u8; 32], 0).unwrap();
         assert_eq!(bytemuck::bytes_of(&used), bytemuck::bytes_of(&fresh));
         assert_eq!(
-            (used.deaths, used.damage_dealt, used.respawn_at_tick),
+            (used.deaths, used.damage_dealt, used.raid_charge),
             (0, 0, 0)
         );
         assert_eq!((used.last_move_tick, used.last_shot_tick), (0, 0));

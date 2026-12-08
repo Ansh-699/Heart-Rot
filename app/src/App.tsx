@@ -38,7 +38,7 @@
  * layout the moment either is touched.
  */
 
-import { useEffect, useReducer, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import {
@@ -59,6 +59,7 @@ import {
   gateAt,
   lockedTier,
   movePlayer,
+  raidAction,
   useDoor,
   refusalOf,
   sendInstructions,
@@ -70,7 +71,8 @@ import {
 } from '@heartrot/client';
 
 import { attachControls, octantAim } from './input/controls';
-import { recordSend, recordSignature } from './net/metrics';
+import { available, raidLoadout, type RaidIntent } from './input/raid-abilities';
+import { recordReceipt, recordSend, recordSignature } from './net/metrics';
 import DevPanel from './ui/DevPanel';
 import { createPredictor, type Predictor } from './net/predict';
 import { subscribeMatch, type MatchSubscription } from './net/subscribe';
@@ -250,6 +252,7 @@ function RaidGame({ wallet }: { wallet?: RaidWallet }) {
   const [feedEpoch, bumpFeedEpoch] = useReducer((n: number) => n + 1, 0);
 
   const link = useMatchLink(bumpFeedEpoch);
+  const abilities = useGameplay(hasStage ? stage : null, link);
   // Not inside `World`: the gate is what gets you *out* of the lobby, and it must keep
   // running on a screen whose stage node the renderer has not attached to yet.
   useGateEntry(link);
@@ -286,7 +289,7 @@ function RaidGame({ wallet }: { wallet?: RaidWallet }) {
           (spec §9.2). */}
       {/* Not before the world: the card would read LOBBY · tick 0 · connecting under the
           "Opening the arena" loader, which is the "old UI behind the loading screen". */}
-      {hasStage && worldReady && <Hud />}
+      {hasStage && worldReady && <Hud abilities={abilities} />}
       {/* Not while settled: the verdict (`Hud.tsx`) is the results panel and the way out,
           on both sides of the gate, and this card would otherwise stack over it in the
           window where `Arena` says SETTLED and `Boss` has not landed yet. */}
@@ -484,8 +487,6 @@ function World({
   const seat = useSelect((s) => s.match?.seat ?? -1);
   const tickMs = useSelect((s) => s.match?.tickMs ?? 100);
 
-  useGameplay(host, link);
-
   if (!host || !arena || !boss || !players) return null;
 
   // `.hr-stage` sizes itself from its parent, and a portal's parent is the stage cell:
@@ -533,8 +534,10 @@ function World({
  * not prevent anything. A rejected move is corrected by the next reconcile, which is what
  * the prediction buffer is for.
  */
-function useGameplay(host: HTMLElement | null, link: Link): void {
+function useGameplay(host: HTMLElement | null, link: Link) {
   const store = useStore();
+  const request = useRef<((action: RaidIntent) => void) | null>(null);
+  const [pending, setPending] = useState<readonly RaidIntent[]>([]);
 
   useEffect(() => {
     if (host === null || link === null) return;
@@ -546,6 +549,36 @@ function useGameplay(host: HTMLElement | null, link: Link): void {
     let holdFrame = 0;
 
     const { post: notice, clear: clearNotice } = transientNotice(store);
+    const inFlight = new Set<RaidIntent>();
+    let attached = true;
+    const submitRaidAction = (action: RaidIntent): void => {
+      const state = store.getState(), seat = mySeatSlot(state), loadout = raidLoadout(state);
+      if (!seat?.hp || !loadout || !state.arena || state.status !== 'live' ||
+          state.match?.arenaPda !== match.arena || state.match.incarnation !== state.arena.incarnation ||
+          !available(action, loadout) || inFlight.has(action)) return;
+      const blessing = action !== 'dodge' && action !== 'heartburst';
+      if (blessing && [...inFlight].some(a => a !== 'dodge' && a !== 'heartburst')) return;
+      const instruction = raidAction({ ...common, boss: match.boss, session, seat: match.seat,
+        incarnation: state.arena.incarnation, action, claimedBlessings: loadout.blessings.length });
+      inFlight.add(action);
+      setPending([...inFlight]);
+      const id = recordSend(undefined, action);
+      void sendInstructions(er, signer, [instruction]).then(async signature => {
+        recordSignature(id, signature);
+        await confirmSignature(er, signature, { timeoutMs: 4_000, pollMs: 150 });
+        recordReceipt(id, 'acked');
+      }).catch((error: unknown) => {
+        const decoded = refusalOf(error);
+        const refused = error instanceof Error && error.cause !== undefined &&
+          (decoded.instruction !== undefined || decoded.code !== undefined || error.message.includes(' failed: '));
+        recordReceipt(id, refused ? 'refused' : 'unconfirmed');
+        if (attached) notice(refused ? decoded.message : `Unable to confirm ${action}. Check the transaction feed.`);
+      }).finally(() => {
+        inFlight.delete(action);
+        if (attached) setPending([...inFlight]);
+      });
+    };
+    request.current = submitRaidAction;
 
     // `sendInstructions` runs `skipPreflight`, so a refused instruction returns a
     // signature and then fails in silence. One confirm at a time samples that, ~2 status
@@ -622,6 +655,7 @@ function useGameplay(host: HTMLElement | null, link: Link): void {
 
     const detach = attachControls({
       surface: host,
+      onRaidAction: submitRaidAction,
       // Read live rather than captured: the gates mirror `arena.tick`, and a stale clock
       // here would rate-limit against a tick that passed seconds ago. `alive` stops a
       // downed player spending the rest of the raid sending shots the chain answers
@@ -758,10 +792,15 @@ function useGameplay(host: HTMLElement | null, link: Link): void {
     });
 
     return () => {
+      attached = false;
+      request.current = null;
+      setPending([]);
+      cancelAnimationFrame(holdFrame);
       clearNotice();
       detach();
     };
   }, [host, link, store]);
+  return { pending, submit: (action: RaidIntent) => request.current?.(action) };
 }
 
 /**
@@ -1052,6 +1091,7 @@ function useMatchLink(onFeedDrop: () => void): Link {
         }, SEAT_SEEN_MS);
         subscription = subscribeMatch({
           rpc: er,
+          wsUrl: match.routerEndpoint.replace(/^http/, 'ws'),
           ...accounts,
           owner: addr(match.programId),
           onArena: (arena, tickAt) => {

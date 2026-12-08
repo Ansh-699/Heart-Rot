@@ -674,7 +674,8 @@ pub struct Arena {
     /// account did not grow, `LAYOUT_VERSION` stays 1, and every account already on chain
     /// carries 0 here — EASY, which is exactly the tuning it was fighting.
     pub difficulty: u8,
-    pub _pad1: [u8; 1],
+    /// 1 once an upgraded program has initialized or ticked this arena. Was zero padding.
+    pub raid_combat_version: u8,
     /// Treasury address the crank signer PDA derives from:
     /// `find_program_address([b"crank-executor", crank_authority], CRANK_PROGRAM_ID)`.
     /// `boss_tick` authorizes against that PDA and never against a player key.
@@ -756,6 +757,7 @@ const _: () = {
     assert!(offset_of!(Arena, seat_occupied) == 32);
     assert!(offset_of!(Arena, incarnation) == 36);
     assert!(offset_of!(Arena, difficulty) == 38);
+    assert!(offset_of!(Arena, raid_combat_version) == 39);
     assert!(offset_of!(Arena, crank_authority) == 40);
     assert!(offset_of!(Arena, validator_identity) == 72);
     assert!(offset_of!(Arena, affix_seed) == 104);
@@ -1506,10 +1508,13 @@ pub struct PlayerSlot {
     /// 1 per seat; it stays a counter because `survived` on the leaderboard row is a
     /// single bit sampled at settle time and this is the field that records the death.
     pub deaths: u16,
-    /// Reserved. Always 0. It once held the tick at which `boss_tick` revived this seat;
-    /// death is now final for the raid and nothing schedules a revive. Kept at its
-    /// offset so `PlayerSlot` stays 96 bytes and the client mirror's layout is unchanged.
-    pub respawn_at_tick: u32,
+    /// Combat fields occupy the four bytes of the retired respawn timer.
+    pub raid_charge: u8,
+    pub hit_streak: u8,
+    /// Two 2-bit blessing choices, last combat event (2 bits), event sequence (2 bits).
+    pub gifts_event: u8,
+    /// Remaining dodge ticks in bits 0..6, precision reward already paid in bit 7.
+    pub dodge_state: u8,
     /// Rate limit for `shoot`. ER transaction fees are zero and the ER runs no
     /// fee-payer validation at all, so nothing debits a spammer and the network
     /// provides no economic backstop. These two counters *are* the rate limiter (D16).
@@ -1539,8 +1544,16 @@ impl PlayerSlot {
         self.class_aim >> 7
     }
 
+    pub const fn blessing_ranks(&self, blessing: u8) -> u8 {
+        ((self.gifts_event & 3 == blessing) as u8) + (((self.gifts_event >> 2) & 3 == blessing) as u8)
+    }
+
+    pub const fn arrow_bonus(&self) -> u16 {
+        3 * self.blessing_ranks(1) as u16
+    }
+
     pub const fn shot_damage(&self) -> u16 {
-        CLASS_DAMAGE[self.class() as usize]
+        CLASS_DAMAGE[self.class() as usize] + self.arrow_bonus()
     }
 
     pub const fn cooldown_ticks(&self) -> u32 {
@@ -1594,7 +1607,10 @@ const _: () = {
     assert!(offset_of!(PlayerSlot, hp_max) == 10);
     assert!(offset_of!(PlayerSlot, last_move_seq) == 12);
     assert!(offset_of!(PlayerSlot, deaths) == 14);
-    assert!(offset_of!(PlayerSlot, respawn_at_tick) == 16);
+    assert!(offset_of!(PlayerSlot, raid_charge) == 16);
+    assert!(offset_of!(PlayerSlot, hit_streak) == 17);
+    assert!(offset_of!(PlayerSlot, gifts_event) == 18);
+    assert!(offset_of!(PlayerSlot, dodge_state) == 19);
     assert!(offset_of!(PlayerSlot, last_shot_tick) == 20);
     assert!(offset_of!(PlayerSlot, last_move_tick) == 24);
     assert!(offset_of!(PlayerSlot, damage_dealt) == 28);

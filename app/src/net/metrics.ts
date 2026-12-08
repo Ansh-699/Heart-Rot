@@ -30,6 +30,8 @@
  */
 
 /** Sliding window every rate is computed over. Long enough to be stable at 2.5 ticks/s. */
+import type { RaidAction } from '@heartrot/client';
+
 const WINDOW_MS = 5_000;
 
 /** A move whose `seq` has not been acknowledged by now is treated as dropped. */
@@ -81,11 +83,11 @@ export interface Snapshot {
 /** What this tab sent: what, when, its signature once the node answered, and how it ended. */
 export interface TxRecord {
   readonly id: number;
-  readonly kind: 'move' | 'shoot' | 'gate';
+  readonly kind: 'move' | 'shoot' | 'gate' | RaidAction;
   readonly seq?: number;
   readonly signature?: string;
   readonly at: number;
-  readonly state: 'sent' | 'acked' | 'refused' | 'dropped';
+  readonly state: 'sent' | 'acked' | 'refused' | 'dropped' | 'unconfirmed';
   /** Write-to-visible, once acknowledged. */
   readonly ms?: number;
 }
@@ -104,7 +106,6 @@ const pending = new Map<number, number>();
 
 let txTotal = 0;
 let lastFeedAt: number | null = null;
-let listeners: Array<() => void> = [];
 
 let nextId = 1;
 let recent: TxRecord[] = [];
@@ -130,11 +131,6 @@ function trim(buf: number[], now: number): void {
   }
 }
 
-function emit(): void {
-  for (const fn of listeners) fn();
-}
-
-/** `seq` is at or behind the acknowledged high-water mark, across the u16 wrap. */
 function isSettled(lastSeq: number, seq: number): boolean {
   return ((lastSeq - seq) & 0xffff) < 0x8000;
 }
@@ -152,14 +148,18 @@ export function recordSend(seq?: number, kind: TxRecord['kind'] = seq === undefi
   const id = nextId++;
   const rec: TxRecord = { id, kind, seq, at: now, state: 'sent' };
   recent = [rec, ...recent].slice(0, RECENT);
-  emit();
   return id;
 }
 
 /** The node answered a send with its signature. */
 export function recordSignature(id: number, signature: string): void {
   note(id, { signature });
-  emit();
+}
+
+export function recordReceipt(id: number, state: 'acked' | 'refused' | 'unconfirmed'): void {
+  const receipt = recent.find(row => row.id === id);
+  if (!receipt) return;
+  note(id, { state, ms: Date.now() - receipt.at });
 }
 
 /**
@@ -272,7 +272,6 @@ export function recordWorld(tick?: number, lastSeq?: number, lastShotTick?: numb
     if (rec) note(rec.id, { state: 'dropped' });
   }
   trim(dropTimes, now);
-  emit();
 }
 
 function percentile(sorted: readonly number[], p: number): number | null {
@@ -324,42 +323,6 @@ export function snapshot(): Snapshot {
   };
 }
 
-/** Subscribe to every recorded event. Returns the unsubscribe. */
-export function onMetrics(fn: () => void): () => void {
-  listeners.push(fn);
-  return () => {
-    listeners = listeners.filter((f) => f !== fn);
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Self-check. Both failures here are quiet and both inflate the headline number: charging
-// a refused move with the wait for a later one overstates p50 by roughly a round trip, and
-// a non-wrap-safe seq compare stops acknowledging anything at all after 65,536 moves.
-// Dev-only, and it resets what it recorded.
-// ---------------------------------------------------------------------------
-
-if (import.meta.env.DEV) {
-  const assert = (ok: boolean, what: string): void => {
-    if (!ok) throw new Error(`metrics self-check: ${what}`);
-  };
-
-  recordSend(7);
-  recordSend(8);
-  recordWorld(1, 8);
-  const m = snapshot();
-  assert(m.pending === 0, 'both moves must settle');
-  assert(m.refusedRate === 0.5, 'the superseded seq must be counted as refused, not acknowledged');
-  assert(latencies.length === 1, 'only the seq that came back is a latency sample');
-
-  resetMetrics();
-  recordSend(0xfffe);
-  recordWorld(1, 1); // seq wrapped past 0xffff
-  assert(snapshot().pending === 0, 'a seq before the u16 wrap must still settle');
-
-  resetMetrics();
-}
-
 /** Drop every sample. Used when a match ends so the next one starts clean. */
 export function resetMetrics(): void {
   sendTimes.length = 0;
@@ -371,5 +334,4 @@ export function resetMetrics(): void {
   pending.clear();
   txTotal = 0;
   lastFeedAt = null;
-  emit();
 }

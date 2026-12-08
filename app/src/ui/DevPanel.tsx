@@ -32,7 +32,7 @@
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
-import { onMetrics, snapshot, type Snapshot } from '../net/metrics';
+import { snapshot, type Snapshot } from '../net/metrics';
 import { useTreasury } from '../net/treasury';
 import { useSelect } from '../state/store';
 
@@ -249,6 +249,7 @@ export default function DevPanel() {
   const [m, setM] = useState<Snapshot>(() => snapshot());
   const treasury = useTreasury();
   const seated = useSelect((s) => s.players?.slots.filter((x) => x.occupied).length ?? null);
+  const erEndpoint = useSelect((s) => s.match?.erEndpoint);
   const drag = useDrag(open);
 
   // Backtick toggles. Ignored while typing so it never eats a keystroke meant for a field.
@@ -264,27 +265,13 @@ export default function DevPanel() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Sample rather than subscribe-and-render: `onMetrics` fires per transaction, and at 20
-  // seats that is far more often than a human reads. Subscribing only wakes the timer.
   useEffect(() => {
     if (!open) return;
-    let raf = 0;
-    const tick = () => setM(snapshot());
-    const id = window.setInterval(tick, SAMPLE_MS);
-    const off = onMetrics(() => {
-      if (raf) return;
-      raf = window.requestAnimationFrame(() => {
-        raf = 0;
-      });
-    });
-    tick();
-    return () => {
-      window.clearInterval(id);
-      off();
-      if (raf) window.cancelAnimationFrame(raf);
-    };
+    const sample = () => setM(snapshot());
+    sample();
+    const id = window.setInterval(sample, SAMPLE_MS);
+    return () => window.clearInterval(id);
   }, [open]);
-
 
   if (!open) {
     return (
@@ -344,7 +331,13 @@ export default function DevPanel() {
           {m.recent.map((t) => (
             <li key={t.id} className={`dev-tx is-${t.state}`}>
               <span className="dev-tx-kind">{t.kind}</span>
-              <span className="dev-tx-sig">{t.signature ? `${t.signature.slice(0, 8)}…${t.signature.slice(-4)}` : 'signing…'}</span>
+              {t.signature && erEndpoint ? (
+                <a className="dev-tx-sig" target="_blank" rel="noreferrer"
+                  href={`https://explorer.solana.com/tx/${t.signature}?cluster=custom&customUrl=${encodeURIComponent(erEndpoint)}`}
+                  aria-label={`Inspect ${t.kind} transaction ${t.signature}`} title={t.signature}>
+                  {t.signature.slice(0, 8)}…{t.signature.slice(-4)}
+                </a>
+              ) : <span className="dev-tx-sig">{t.state === 'sent' ? 'signing…' : '—'}</span>}
               <span className="dev-tx-ms">{t.ms !== undefined ? `${Math.round(t.ms)} ms` : t.state === 'sent' ? '…' : t.state}</span>
             </li>
           ))}
