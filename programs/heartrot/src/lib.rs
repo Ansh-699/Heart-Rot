@@ -46,6 +46,7 @@
 //! | 5 | `player::enter_gate` | ER | session key |
 //! | 6 | `player::move_player` | ER | session key |
 //! | 17 | `player::use_door` | ER | session key |
+//! | 18 | `raid::process` | ER | session key |
 //! | 7 | `shoot::process` | ER | session key |
 //! | 8 | `tick::process` | ER | crank signer PDA (read-only) |
 //! | 9 | `settle::settle` | ER | treasury |
@@ -95,6 +96,7 @@ pub mod handlers {
     pub mod delegation;
     pub mod init;
     pub mod player;
+    pub mod raid;
     pub mod roll;
     pub mod settle;
     pub mod shoot;
@@ -209,6 +211,7 @@ pub fn process_instruction(
         // Through the secret door, either way: a two-way portal between the lobby and the
         // chamber behind its west wall. Rate limited on the move clock like a step.
         17 => handlers::player::use_door(program_id, accounts, data),
+        18 => handlers::raid::process(program_id, accounts, data),
 
         _ => Err(ProgramError::InvalidInstructionData),
     }
@@ -252,9 +255,9 @@ mod tests {
         }
 
         // Everything above the highest issued tag is unknown, and stays unknown. 17 is
-        // `use_door` now; 18 is the first that is not.
+        // `use_door` now; 18 is raid combat; 19 is the first that is not.
         assert_eq!(
-            process_instruction(&id, &mut none, &[18]).unwrap_err(),
+            process_instruction(&id, &mut none, &[19]).unwrap_err(),
             ProgramError::InvalidInstructionData,
         );
     }

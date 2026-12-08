@@ -41,8 +41,8 @@ import {
 
 import { useLeaderboard } from '../net/leaderboard';
 import { useTreasury } from '../net/treasury';
-import { Sprite } from './Knight';
-import { FRAMES, KNIGHT_SKINS, type SkinId } from './knights.gen';
+import { RaiderSprite } from './Knight';
+import { KNIGHT_SKINS, type SkinId } from './knights.gen';
 import { roomGlow } from './RoomLight';
 import { VOID, type WorldRect } from './rooms.gen';
 import { SIDE_ROOM_ART, type DoorKind, type SideRoomArt, type SideRoomName } from './siderooms.gen';
@@ -248,7 +248,6 @@ function Keep({ art, local }: { art: SideRoomArt; local: PlayerSlot | undefined 
   const you = local === undefined ? null : raiderTag(local.identity);
   const tablets = [art.anchors.tablet0, art.anchors.tablet1, art.anchors.tablet2].filter((t): t is WorldRect => t !== undefined);
   const skin = (local !== undefined && Number.isInteger(local.skinId) && local.skinId >= 0 && local.skinId < KNIGHT_SKINS.length ? local.skinId : 0) as SkinId;
-  const [, , fw, fh] = FRAMES[`${skin}-s-idle`];
   const mirror = art.anchors.mirror;
   const chest = art.anchors.chest;
   const records = tablets[1];
@@ -286,8 +285,7 @@ function Keep({ art, local }: { art: SideRoomArt; local: PlayerSlot | undefined 
         // Your reflection: the atlas's own frame, mirrored, a little larger than life. The
         // frame's centre is the sprite's centre, as `Knight.tsx` draws it.
         <g transform={`translate(${mirror.x + mirror.w / 2} ${mirror.y + mirror.h / 2 + 4}) scale(${-MIRROR_SCALE} ${MIRROR_SCALE})`}>
-          <Sprite frame={`halo${skin}-s-idle`} x={-(fw >> 1)} y={-(fh >> 1)} />
-          <Sprite frame={`${skin}-s-idle`} x={-(fw >> 1)} y={-(fh >> 1)} />
+          <RaiderSprite skin={skin} />
         </g>
       )}
     </>

@@ -38,7 +38,7 @@
  * layout the moment either is touched.
  */
 
-import { useEffect, useReducer, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import {
@@ -59,6 +59,7 @@ import {
   gateAt,
   lockedTier,
   movePlayer,
+  raidAction,
   useDoor,
   refusalOf,
   sendInstructions,
@@ -70,7 +71,8 @@ import {
 } from '@heartrot/client';
 
 import { attachControls, octantAim } from './input/controls';
-import { recordSend, recordSignature } from './net/metrics';
+import { available, raidLoadout, type RaidIntent } from './input/raid-abilities';
+import { recordReceipt, recordSend, recordSignature } from './net/metrics';
 import DevPanel from './ui/DevPanel';
 import { createPredictor, type Predictor } from './net/predict';
 import { subscribeMatch, type MatchSubscription } from './net/subscribe';
@@ -83,7 +85,7 @@ import { CharacterSelect } from './screens/CharacterSelect';
 import { gateOpen } from './screens/Gate';
 import { Leaderboard } from './screens/Leaderboard';
 import { Onboarding, SeatLoader } from './screens/Onboarding';
-import { mySeatSlot, screenOf, useSelect, useStore, type WorldUpdate } from './state/store';
+import { mySeatSlot, screenOf, StoreProvider, useSelect, useStore, type WorldUpdate } from './state/store';
 import { Hud } from './ui/Hud';
 
 /**
@@ -141,7 +143,18 @@ function transientNotice(store: ReturnType<typeof useStore>): {
   };
 }
 
-export default function App() {
+export type RaidWallet = {
+  ready: boolean;
+  authenticated: boolean;
+  login: () => void;
+  logout: () => Promise<void>;
+};
+
+export default function App({ wallet }: { wallet?: RaidWallet }) {
+  return <StoreProvider><RaidGame wallet={wallet} /></StoreProvider>;
+}
+
+function RaidGame({ wallet }: { wallet?: RaidWallet }) {
   const screen = useSelect(screenOf);
   const phase = useSelect((s) => s.arena?.phase ?? PHASE_LOBBY);
   const status = useSelect((s) => s.status);
@@ -239,6 +252,7 @@ export default function App() {
   const [feedEpoch, bumpFeedEpoch] = useReducer((n: number) => n + 1, 0);
 
   const link = useMatchLink(bumpFeedEpoch);
+  const abilities = useGameplay(hasStage ? stage : null, link);
   // Not inside `World`: the gate is what gets you *out* of the lobby, and it must keep
   // running on a screen whose stage node the renderer has not attached to yet.
   useGateEntry(link);
@@ -251,17 +265,17 @@ export default function App() {
   }, [phase, status, store]);
 
   return (
-    <div className="shell">
-      <Header />
+    <div className={hasStage ? 'shell' : 'shell raid-antechamber'}>
+      <Header inWorld={hasStage} />
       <main className="main">
         {/* The renderer's territory, and now the whole of the main row — see `World`.
             React never touches what is inside it. */}
         {hasStage && <div id="stage" className="stage" role="presentation" ref={setStage} />}
-        {screen === 'onboarding' && <Onboarding />}
+        {screen === 'onboarding' && <Onboarding wallet={wallet} />}
         {/* The landing's one detour: a flag in the store, not a step, so `Back` returns to
             whatever screen the seat and the sign-in already say. */}
         {screen === 'leaderboard' && <Leaderboard />}
-        {screen === 'select' && <CharacterSelect />}
+        {screen === 'select' && <CharacterSelect logout={wallet?.logout} />}
         {/* Between seats — the first join, every rejoin after a verdict or Exit, the wait
             while the Worker warms the next arena: one card and nothing under it. The
             select is not shown again; the marker is on file (`screenOf`), and the card
@@ -275,7 +289,7 @@ export default function App() {
           (spec §9.2). */}
       {/* Not before the world: the card would read LOBBY · tick 0 · connecting under the
           "Opening the arena" loader, which is the "old UI behind the loading screen". */}
-      {hasStage && worldReady && <Hud />}
+      {hasStage && worldReady && <Hud abilities={abilities} />}
       {/* Not while settled: the verdict (`Hud.tsx`) is the results panel and the way out,
           on both sides of the gate, and this card would otherwise stack over it in the
           window where `Arena` says SETTLED and `Boss` has not landed yet. */}
@@ -298,10 +312,11 @@ export default function App() {
  * `Hud`'s top-left cluster. Two copies of the tick, one 48 px above the other, is this
  * repo's named defect in its smallest possible form.
  */
-function Header() {
+function Header({ inWorld }: { inWorld: boolean }) {
   return (
     <header className="header">
       <h1 className="wordmark">HEARTROT</h1>
+      {!inWorld && <a className="raid-back" href={window.location.pathname}>← Dungeon menu</a>}
     </header>
   );
 }
@@ -472,8 +487,6 @@ function World({
   const seat = useSelect((s) => s.match?.seat ?? -1);
   const tickMs = useSelect((s) => s.match?.tickMs ?? 100);
 
-  useGameplay(host, link);
-
   if (!host || !arena || !boss || !players) return null;
 
   // `.hr-stage` sizes itself from its parent, and a portal's parent is the stage cell:
@@ -521,8 +534,10 @@ function World({
  * not prevent anything. A rejected move is corrected by the next reconcile, which is what
  * the prediction buffer is for.
  */
-function useGameplay(host: HTMLElement | null, link: Link): void {
+function useGameplay(host: HTMLElement | null, link: Link) {
   const store = useStore();
+  const request = useRef<((action: RaidIntent) => void) | null>(null);
+  const [pending, setPending] = useState<readonly RaidIntent[]>([]);
 
   useEffect(() => {
     if (host === null || link === null) return;
@@ -534,6 +549,36 @@ function useGameplay(host: HTMLElement | null, link: Link): void {
     let holdFrame = 0;
 
     const { post: notice, clear: clearNotice } = transientNotice(store);
+    const inFlight = new Set<RaidIntent>();
+    let attached = true;
+    const submitRaidAction = (action: RaidIntent): void => {
+      const state = store.getState(), seat = mySeatSlot(state), loadout = raidLoadout(state);
+      if (!seat?.hp || !loadout || !state.arena || state.status !== 'live' ||
+          state.match?.arenaPda !== match.arena || state.match.incarnation !== state.arena.incarnation ||
+          !available(action, loadout) || inFlight.has(action)) return;
+      const blessing = action !== 'dodge' && action !== 'heartburst';
+      if (blessing && [...inFlight].some(a => a !== 'dodge' && a !== 'heartburst')) return;
+      const instruction = raidAction({ ...common, boss: match.boss, session, seat: match.seat,
+        incarnation: state.arena.incarnation, action, claimedBlessings: loadout.blessings.length });
+      inFlight.add(action);
+      setPending([...inFlight]);
+      const id = recordSend(undefined, action);
+      void sendInstructions(er, signer, [instruction]).then(async signature => {
+        recordSignature(id, signature);
+        await confirmSignature(er, signature, { timeoutMs: 4_000, pollMs: 150 });
+        recordReceipt(id, 'acked');
+      }).catch((error: unknown) => {
+        const decoded = refusalOf(error);
+        const refused = error instanceof Error && error.cause !== undefined &&
+          (decoded.instruction !== undefined || decoded.code !== undefined || error.message.includes(' failed: '));
+        recordReceipt(id, refused ? 'refused' : 'unconfirmed');
+        if (attached) notice(refused ? decoded.message : `Unable to confirm ${action}. Check the transaction feed.`);
+      }).finally(() => {
+        inFlight.delete(action);
+        if (attached) setPending([...inFlight]);
+      });
+    };
+    request.current = submitRaidAction;
 
     // `sendInstructions` runs `skipPreflight`, so a refused instruction returns a
     // signature and then fails in silence. One confirm at a time samples that, ~2 status
@@ -610,6 +655,7 @@ function useGameplay(host: HTMLElement | null, link: Link): void {
 
     const detach = attachControls({
       surface: host,
+      onRaidAction: submitRaidAction,
       // Read live rather than captured: the gates mirror `arena.tick`, and a stale clock
       // here would rate-limit against a tick that passed seconds ago. `alive` stops a
       // downed player spending the rest of the raid sending shots the chain answers
@@ -746,10 +792,15 @@ function useGameplay(host: HTMLElement | null, link: Link): void {
     });
 
     return () => {
+      attached = false;
+      request.current = null;
+      setPending([]);
+      cancelAnimationFrame(holdFrame);
       clearNotice();
       detach();
     };
   }, [host, link, store]);
+  return { pending, submit: (action: RaidIntent) => request.current?.(action) };
 }
 
 /**
@@ -1040,6 +1091,7 @@ function useMatchLink(onFeedDrop: () => void): Link {
         }, SEAT_SEEN_MS);
         subscription = subscribeMatch({
           rpc: er,
+          wsUrl: match.routerEndpoint.replace(/^http/, 'ws'),
           ...accounts,
           owner: addr(match.programId),
           onArena: (arena, tickAt) => {

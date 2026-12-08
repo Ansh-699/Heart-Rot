@@ -519,8 +519,8 @@ fn slam_lane(affix_seed: &[u8; 32], tick: u32, boss: &Boss) -> Option<i32> {
 /// Death is final for the raid. Aliveness is derived from `hp`, so there is no flag to
 /// fall out of sync; `deaths` is the only death *record* and the only trace a wipe-heavy
 /// raid leaves once `survived` has been sampled; and the swap-remove is what stops
-/// anything else in this tick hitting a body. `respawn_at_tick` is written to 0 — the
-/// "not scheduled" value — so no reader, on chain or off, sees a comeback stamped.
+/// anything else in this tick hitting a body. A fallen seat loses its remaining charge
+/// and dodge window; death is final for this incarnation.
 ///
 /// It is a function because there are two damage sources. A slam that stamped some of
 /// this would be a death the win/wipe check cannot see: the raid keeps `alive_count` it
@@ -545,12 +545,17 @@ fn damage_seat(
     let Some(slot) = players.slots.get_mut(live[i].seat as usize) else {
         return false;
     };
+    if super::raid::guard_hit(slot) {
+        return false;
+    }
+    slot.hit_streak = 0;
     slot.hp = slot.hp.saturating_sub(damage);
     if slot.hp != 0 {
         return false;
     }
     // Saturating: a raid that has died 65,535 times has stopped caring about the count.
-    slot.respawn_at_tick = 0;
+    slot.raid_charge = 0;
+    slot.dodge_state = 0;
     slot.deaths = slot.deaths.saturating_add(1);
     *live_n -= 1;
     live[i] = live[*live_n];
@@ -794,6 +799,11 @@ fn step(arena: &mut Arena, boss: &mut Boss, players: &mut Players) {
     // sees a slam death exactly as it sees a bullet death.
     if let Some(lane) = slam_lane(&arena.affix_seed, tick, boss) {
         strike_lane(lane, players, &mut live, &mut live_n, per_slam);
+    }
+
+    for target in live.iter().take(live_n) {
+        let slot = &mut players.slots[target.seat as usize];
+        super::raid::after_tick(slot, tick);
     }
 
     // ---- 5. alive count ---------------------------------------------------
@@ -1188,6 +1198,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView]) -> ProgramRes
     // beyond the clock, and the crank keeps firing harmlessly through them — cancelling
     // the task is the settle path's job, from outside, because a crank cannot cancel
     // itself any more than it can re-arm itself.
+    arena.raid_combat_version = 1;
     if !heartbeat(arena) {
         return Ok(());
     }
@@ -1512,7 +1523,7 @@ mod tests {
         tick_once(&mut arena, &mut boss, &mut players);
         assert_eq!(players.slots[3].hp, 0);
         assert_eq!(
-            players.slots[3].respawn_at_tick, 0,
+            players.slots[3].raid_charge, 0,
             "death schedules nothing"
         );
         assert_eq!(arena.alive_count, 1);
@@ -1531,7 +1542,7 @@ mod tests {
             tick_once(&mut arena, &mut boss, &mut players);
             assert_eq!(players.slots[3].hp, 0, "the dead stay dead");
         }
-        assert_eq!(players.slots[3].respawn_at_tick, 0);
+        assert_eq!(players.slots[3].raid_charge, 0);
         assert_eq!((players.slots[3].x, players.slots[3].y), (cx, cy), "a corpse does not move");
         assert_eq!(players.slots[3].zone, ZONE_ARENA, "a corpse keeps its seat in the arena");
         assert_eq!(players.slots[3].deaths, 1, "and dies exactly once");
@@ -1573,7 +1584,7 @@ mod tests {
         arena.bullets[0] = shot;
         tick_once(&mut arena, &mut boss, &mut players);
         assert_eq!(players.slots[0].hp, 0);
-        assert_eq!(players.slots[0].respawn_at_tick, 0, "nothing is scheduled");
+        assert_eq!(players.slots[0].raid_charge, 0, "a fallen seat has no charge");
         assert_eq!(players.slots[0].deaths, 1);
         assert_eq!(arena.alive_count, 0);
         assert_eq!(arena.phase, PHASE_SETTLING, "the lone raider's death is the wipe");
@@ -2216,8 +2227,8 @@ mod tests {
         assert_eq!(players.slots[9].hp, 100, "and on no other");
         assert_eq!(players.slots[5].hp, 0);
         assert_eq!(
-            players.slots[5].respawn_at_tick, 0,
-            "a slam death schedules nothing, like any other"
+            players.slots[5].raid_charge, 0,
+            "a slam clears the fallen seat’s charge"
         );
         assert_eq!(players.slots[5].deaths, 1, "and it is counted");
         assert_eq!(arena.alive_count, 2, "and the corpse left the live list");
@@ -2257,7 +2268,7 @@ mod tests {
         for seat in 0..MAX_SEATS {
             assert_eq!(players.slots[seat].hp, 0, "seat {seat} survived the lane");
             assert_eq!(players.slots[seat].deaths, 1, "seat {seat} died once");
-            assert_eq!(players.slots[seat].respawn_at_tick, 0);
+            assert_eq!(players.slots[seat].raid_charge, 0);
             assert_eq!(players.slots[seat].zone, ZONE_ARENA, "seat {seat} keeps its seat");
         }
         assert_eq!(arena.alive_count, 0);

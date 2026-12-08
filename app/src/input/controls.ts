@@ -463,6 +463,7 @@ export interface ControlsConfig {
    */
   aim(): readonly [number, number];
   onMove(dir: number): void;
+  onRaidAction?(action: 'heartburst' | 'dodge'): void;
   /**
    * Every accepted trigger, live or practice, with the exact `i8` pair the shot was aimed
    * along and the tier it went as — draw it here and nowhere else. Called BEFORE
@@ -686,6 +687,13 @@ export function attachControls(cfg: ControlsConfig): () => void {
   }
 
   const onKeyDown = (event: KeyboardEvent): void => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (event.altKey || event.ctrlKey || event.metaKey || target?.closest('input, textarea, select, [contenteditable=true]')) return;
+    if (event.code === FIRE_KEY && target?.closest('button, a')) return;
+    if (event.code === 'KeyQ' || event.code === 'ShiftLeft' || event.code === 'ShiftRight') {
+      if (!event.repeat) cfg.onRaidAction?.(event.code === 'KeyQ' ? 'heartburst' : 'dodge');
+      return;
+    }
     if (event.code !== FIRE_KEY && KEY_VECTORS[event.code] === undefined) return;
     // Before the repeat guard, and that ordering is the fix: Space and the arrows scroll
     // the page, the browser repeats them while they are held, and only the FIRST of those

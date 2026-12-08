@@ -216,8 +216,9 @@ export function classOf(slot: Pick<PlayerSlot, 'classAim'>): number {
   return slot.classAim >> 7;
 }
 
-export function shotDamage(slot: Pick<PlayerSlot, 'classAim'>): number {
-  return CLASS_DAMAGE[classOf(slot)]!;
+export function shotDamage(slot: Pick<PlayerSlot, 'classAim' | 'combatWord'>): number {
+  const gifts = (slot.combatWord ?? 0) >>> 16;
+  return CLASS_DAMAGE[classOf(slot)]! + 3 * (Number((gifts & 3) === 1) + Number(((gifts >> 2) & 3) === 1));
 }
 
 export function cooldownTicks(slot: Pick<PlayerSlot, 'classAim'>): number {
@@ -545,6 +546,7 @@ export const ARENA = {
     // account did not grow, `LAYOUT_VERSION` stays 1, and every live account reads 0 here —
     // `TIER_EASY`, the tuning it was already fighting.
     difficulty: 38,
+    raid_combat_version: 39,
     crank_authority: 40,
     validator_identity: 72,
     affix_seed: 104,
@@ -595,7 +597,8 @@ export const PLAYER_SLOT = {
     hp_max: 10,
     last_move_seq: 12,
     deaths: 14,
-    respawn_at_tick: 16,
+    respawn_at_tick: 16, // Retired. Its four bytes now hold combat state.
+    combat_word: 16,
     last_shot_tick: 20,
     last_move_tick: 24,
     damage_dealt: 28,
@@ -672,6 +675,7 @@ export type ArenaAccount = {
    * Zeroed with the incarnation. See {@link lockedTier} for whether it binds yet.
    */
   difficulty: number;
+  raidCombatVersion?: number;
   arenaId: bigint;
   crankTaskId: bigint;
   /** The authoritative clock. Also the crank-liveness heartbeat. */
@@ -763,7 +767,10 @@ export type PlayerSlot = {
   lastMoveSeq: number;
   /** Times this seat hit 0 HP during the current incarnation. */
   deaths: number;
+  /** Death is final in the current layout. */
   respawnAtTick: number;
+  /** Little-endian packed state at seat bytes 16..19. Older snapshots default to zero. */
+  combatWord?: number;
   lastShotTick: number;
   lastMoveTick: number;
   damageDealt: number;
@@ -771,6 +778,38 @@ export type PlayerSlot = {
   /** `sha256(privy DID)`. */
   identity: Uint8Array;
 };
+
+export const RAID_BURST_RADIUS = 512;
+export const RAID_DODGE_TICKS = ticksFor(1800);
+export type RaidBlessing = 'fletching' | 'vitality' | 'resonance';
+export type RaidAction = 'dodge' | 'heartburst' | RaidBlessing;
+export const RAID_ACTIONS = ['dodge', 'heartburst', 'fletching', 'vitality', 'resonance'] as const;
+const RAID_EVENTS = ['none', 'dodge', 'perfect', 'heartburst'] as const;
+const GIFTS: readonly RaidBlessing[] = ['fletching', 'vitality', 'resonance'];
+
+/** Decode the live seat and the raid's shared boss-part milestones. */
+export function raidCombat(slot: PlayerSlot, arena: ArenaAccount, boss: BossAccount) {
+  const word = arena.raidCombatVersion === 1 ? slot.combatWord ?? 0 : 0;
+  const giftsEvent = (word >>> 16) & 255;
+  const blessings: RaidBlessing[] = [];
+  for (const shift of [0, 2]) {
+    const gift = GIFTS[((giftsEvent >> shift) & 3) - 1];
+    if (gift) blessings.push(gift);
+  }
+  const broken = boss.parts.filter((hp, i) => hp === 0 && (boss.partsMax[i] ?? 0) > 0).length;
+  const live = arena.raidCombatVersion === 1 && arena.phase === PHASE_FIGHTING
+    && slot.occupied && (arena.seatOccupied & (1 << slot.seat)) !== 0 && slot.hp > 0 && slot.zone === ZONE_ARENA;
+  const threshold = blessings.length === 0 ? 1 : 3 + arena.difficulty;
+  return {
+    charge: word & 255,
+    combo: (word >>> 8) & 255,
+    dodgeTicks: (word >>> 24) & 127,
+    blessings,
+    blessingAvailable: live && slot.damageDealt > 0 && blessings.length < 2 && broken >= threshold,
+    event: RAID_EVENTS[(giftsEvent >>> 4) & 3]!,
+    eventSeq: giftsEvent >>> 6,
+  };
+}
 
 export type PlayersAccount = {
   bump: number;
@@ -856,6 +895,7 @@ export function decodeArena(data: Uint8Array): ArenaAccount {
     bulletCursor: v.getUint8(o.bullet_cursor),
     raidSize: v.getUint8(o.raid_size),
     difficulty: v.getUint8(o.difficulty),
+    raidCombatVersion: v.getUint8(o.raid_combat_version),
     arenaId: v.getBigUint64(o.arena_id, true),
     crankTaskId: v.getBigInt64(o.crank_task_id, true),
     tick: v.getUint32(o.tick, true),
@@ -922,7 +962,8 @@ export function decodePlayers(data: Uint8Array): PlayersAccount {
       hpMax: v.getUint16(s + p.hp_max, true),
       lastMoveSeq: v.getUint16(s + p.last_move_seq, true),
       deaths: v.getUint16(s + p.deaths, true),
-      respawnAtTick: v.getUint32(s + p.respawn_at_tick, true),
+      respawnAtTick: 0,
+      combatWord: v.getUint32(s + p.combat_word, true),
       lastShotTick: v.getUint32(s + p.last_shot_tick, true),
       lastMoveTick: v.getUint32(s + p.last_move_tick, true),
       damageDealt: v.getUint32(s + p.damage_dealt, true),
@@ -1335,7 +1376,24 @@ export function layoutSelfCheck(): void {
     const last = p.slots[MAX_SEATS - 1]!;
     ok(p.slots.length === MAX_SEATS, 'twenty seats');
     ok(last.occupied && last.zone === ZONE_ARENA && last.skinId === 2, 'seat 19 lands on stride');
-    ok(last.x === 512 && last.y === 500 && last.respawnAtTick === 77, 'seat 19 fields');
+    ok(last.x === 512 && last.y === 500 && last.respawnAtTick === 0 && last.combatWord === 77, 'seat 19 fields');
+    const arenaData = blank(ARENA.size, DISC_ARENA).data;
+    arenaData[ARENA.offsets.raid_combat_version] = 1;
+    const arena = { ...decodeArena(arenaData), tick: 10, phase: PHASE_FIGHTING, seatOccupied: 1 << 19 };
+    const boss = decodeBoss(blank(BOSS.size, DISC_BOSS).data);
+    boss.partsMax[0] = 100;
+    v.setUint8(s + PLAYER_SLOT.offsets.combat_word, 100);
+    v.setUint8(s + PLAYER_SLOT.offsets.combat_word + 1, 6);
+    v.setUint8(s + PLAYER_SLOT.offsets.combat_word + 2, (3 << 6) | (2 << 4));
+    v.setUint8(s + PLAYER_SLOT.offsets.combat_word + 3, 128 | 17);
+    const raider = { ...decodePlayers(data).slots[19]!, hp: 100, damageDealt: 20 };
+    const combat = raidCombat(raider, arena, boss);
+    ok(combat.charge === 100 && combat.combo === 6 && combat.dodgeTicks === 17, 'raid combat bytes decode on seat 19');
+    ok(combat.blessingAvailable && combat.event === 'perfect' && combat.eventSeq === 3, 'a contributing player earned a blessing');
+    const old = raidCombat(raider, { ...arena, raidCombatVersion: 0 }, boss);
+    ok(old.charge === 0 && !old.blessingAvailable, 'an earlier program advertises no raid abilities');
+    const fletching = { ...raider, combatWord: (1 | (1 << 2)) << 16 };
+    ok(raidCombat(fletching, arena, boss).blessings.length === 2 && shotDamage(fletching) === 26, 'Fletching stacks twice');
     // One byte, two fields: the octant is the low three bits and the flag is bit 3. A
     // renderer that indexed an eight-entry table with the raw byte would read past it on
     // every charged shot.

@@ -558,3 +558,13 @@
 //! The octant is the low three bits only. Bit 3 of the same byte is the charged-shot flag
 //! (`state::CHARGED_SHOT_BIT`), written by tag 7 and cleared by tag 6's bare-octant write,
 //! so a client decodes `facing & 7` and `facing >> 3 & 1` as two fields.
+
+//!
+//! # Tag 18 — raid action, ER
+//!
+//! Four arguments follow the tag: seat (u8), action (u8), and the expected arena
+//! incarnation (u16 little-endian). Action 0 dodges, 1 spends 100 charge on Heartburst,
+//! 2/3/4 claim Fletching/Vitality/Resonance as the first blessing, and 5/6/7 claim
+//! the same choices as the second. Binding the rank makes a retry safe. Accounts, in order,
+//! are writable Arena, Boss and Players, then the read-only signing session key.
+//! Charge, damage, precision, cooldowns and blessing eligibility are resolved on chain.

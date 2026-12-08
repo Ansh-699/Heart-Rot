@@ -37,10 +37,16 @@ export function useLeaderboard(all = false): LeaderboardState {
     fetch(all ? '/api/leaderboard?all' : '/api/leaderboard')
       .then((response) => {
         if (!response.ok) throw new Error(`leaderboard ${response.status}`);
-        return response.json() as Promise<{ rows: LeaderboardRow[]; total?: number }>;
+        return response.json() as Promise<{ rows?: unknown; total?: unknown } | null>;
       })
       .then((body) => {
-        if (live) setState({ rows: body.rows, total: typeof body.total === 'number' ? body.total : null, failed: false });
+        const rows = body?.rows;
+        if (!Array.isArray(rows) || !rows.every((r) => r && typeof r.raider === 'string' &&
+          typeof r.arenaId === 'string' && typeof r.survived === 'boolean' &&
+          [r.rank, r.damage, r.outcome, r.incarnation].every(Number.isSafeInteger))) {
+          throw new Error('Invalid leaderboard response');
+        }
+        if (live) setState({ rows, total: typeof body?.total === 'number' ? body.total : null, failed: false });
       })
       .catch(() => {
         if (live) setState({ rows: null, total: null, failed: true });

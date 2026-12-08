@@ -76,6 +76,7 @@
  *      telegraphs. What it must NOT do is hand a seat a value that churns without being
  *      drawn — `predictedSlot` below is the one place that could, and does not.
  */
+import { RaidEffects } from './RaidEffects';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 import {
@@ -115,7 +116,7 @@ import {
 } from '@heartrot/client';
 
 import { useSeatInterpolation, type PredictedSelf, type Predictor } from '../net/predict';
-import { BOSS_ARENA } from './BossArena';
+import { BOSS_ARENA, RAID_BACKDROPS } from './BossArena';
 import { Boss } from './Boss';
 import { Knight, knightDrawOrder } from './Knight';
 import { FIRE_DEFS, FIRE_PILLAR, FIRE_RING } from './fire.gen';
@@ -1136,6 +1137,7 @@ export function Arena({
           {/* Rows 1-6: the active room, whole. Exactly one is mounted — R3 depends on it,
               and so does the frame budget: two rooms is two full scene rasters. */}
           {shown === 'lobby' ? WAITING : BOSS_ARENA}
+          {shown === 'arena' && RAID_BACKDROPS[arena.difficulty]}
 
           {/* The side room the local seat is in, painted over the waiting area (its veil
               hides the hall) and UNDER every mover: the seats in it are drawn by the layer
@@ -1365,6 +1367,8 @@ export function Arena({
               ))}
           </g>
 
+          {shown === 'arena' && arena.raidCombatVersion === 1 &&
+            <RaidEffects key={`${arena.incarnation}-${feedEpoch}`} arena={arena} boss={boss} players={players} localSeat={localSeat ?? -1}/>}
           {/* Row 12 — THE PLAYER IS ON TOP. Every scene layer is behind this one, and the
               only thing above it is the arrow the player fires.
               Nothing decorative may be added between here and the top: a knight occluded by

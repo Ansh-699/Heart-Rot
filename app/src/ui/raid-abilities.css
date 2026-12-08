@@ -1,0 +1,41 @@
+.raid-hotbar { position: absolute; right: max(14px, env(safe-area-inset-right)); bottom: max(42px, env(safe-area-inset-bottom)); color: #f2e6d0; font: 12px/1.3 var(--mono); text-align: right; }
+.hud-layer.is-hidden .raid-hotbar { visibility: hidden; }
+.raid-hotbar button { pointer-events: auto; touch-action: manipulation; min-height: 45px; color: inherit; background: #221f21ed; border: 1px solid #897153; padding: 7px 11px; cursor: pointer; text-align: left; font: inherit; }
+.raid-hotbar button:focus-visible { outline: 2px solid #ffda9d; outline-offset: 3px; }
+.raid-hotbar button:not(:disabled):hover { background: #40302b; }
+.raid-hotbar button:disabled { cursor: default; color: #c5b8aa; border-color: #5d5249; }
+.raid-hotbar small { display: block; font: 10px/1.4 var(--mono); color: #dbbc89; }
+.raid-hotbar kbd { font: 9px var(--mono); color: #c4ac8f; }
+.raid-ability-line { display: flex; gap: 5px; align-items: center; justify-content: flex-end; }
+.raid-ability-line button > span:first-child { display: flex; gap: 14px; align-items: center; justify-content: space-between; font: 13px var(--pixel); }
+.raid-hotbar .raid-burst:enabled { border-color: #e9a183; background: #4d282d; }
+.raid-charge { display: flex; align-items: center; gap: 5px; justify-content: space-between; }
+.raid-charge meter { width: 57px; height: 7px; appearance: none; border: 0; background: #493d40; }
+.raid-charge meter::-webkit-meter-bar { background: #493d40; border: 0; height: 100%; border-radius: 0; }
+.raid-charge meter::-webkit-meter-optimum-value { background: #eb9d88; }
+.raid-charge meter::-moz-meter-bar { background: #eb9d88; }
+.raid-combo, .raid-gifts { color: #ffe5a5; text-shadow: 0 1px 3px #151318; }
+.raid-combo { font: 20px var(--pixel); }
+.raid-gifts { margin-top: 4px; text-transform: capitalize; font-size: 11px; }
+.raid-choices { display: flex; align-items: stretch; justify-content: flex-end; gap: 4px; flex-wrap: wrap; max-width: 390px; margin: 0 0 8px auto; }
+.raid-choices p { width: 100%; margin: 0; font: 14px var(--pixel); color: #ffe4aa; text-shadow: 0 1px 3px #151318; }
+.raid-choices button { flex: 1; }
+.raid-choices strong { display: block; color: #f6dbab; }
+@media (pointer:coarse) {
+  .raid-hotbar { bottom: max(38px, env(safe-area-inset-bottom)); right: max(8px, env(safe-area-inset-right)); }
+  .raid-hotbar kbd { display: none; }
+}
+@media (max-width:560px) {
+  .raid-hotbar { max-width: calc(100vw - 16px); }
+  .raid-choices { max-width: 320px; }
+  .raid-choices button { padding: 5px 7px; }
+}
+.raid-fx-life { animation: raid-fx-fade .78s ease-out both; }
+.raid-shockwave, .raid-parry { transform-origin: 0 0; animation: raid-wave .6s cubic-bezier(.2,.65,.2,1) both; }
+.raid-fx-caption { font: 12px var(--pixel); text-anchor: middle; fill: #ffebb0; stroke: #2a1b27; stroke-width: 2.5; paint-order: stroke; text-transform: capitalize; }
+@keyframes raid-fx-fade { 0%, 48% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes raid-wave { from { transform: scale(.06); } to { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) {
+  .raid-shockwave, .raid-parry { animation: none; }
+  .raid-fx-life { animation-timing-function: steps(1,end); }
+}

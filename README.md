@@ -1,40 +1,29 @@
 # HEARTROT
 
-A fully on-chain co-op pixel-art boss raid on Solana **devnet**.
+A pixel-art co-op dungeon raid on Solana devnet. Up to 20 archers share one arena. The first player through a gate selects Easy, Medium or Hard for the party. Break the thorn clusters to thin the volleys, open the torso and shoot the exposed heart.
 
-10–20 players drop into one dungeon arena and fight a single boss in real time. The boss is
-not a health bar — it is a fused amalgam whose **parts** are its health. Break the thorn
-clusters and the incoming volleys thin out; break the heads and the melee pressure drops.
-Once the shell falls below 35% the torso vents and the human core underneath becomes
-damageable. Kill it and it respawns as a harder *incarnation*. Movement, shots, bullets,
-health and boss state all live on-chain. Nobody sees a wallet popup during play.
+![Two archers fire a piercing beam across the Heartrot arena](docs/art/shipped/coop-raid.webp)
 
-Full rules: [`docs/architecture/00-game-design-spec.md`](docs/architecture/00-game-design-spec.md).
+## Play
 
----
+Select **Enter raid**, choose a marker, then play as a guest or sign in with a wallet. Both paths create a session key for gameplay. Walk north to the three difficulty gates, east to the keep, west to the secret chamber or down the south stair to the archery range.
 
-## Architecture in a paragraph
+| Action | Keyboard |
+| --- | --- |
+| Move | WASD or arrows |
+| Shoot | Tap Space |
+| Charge a shot or piercing super beam | Stand still, hold Space, release |
+| Dodge | Shift |
+| Cast Heartburst at full charge | Q |
+| Inspect your signed transactions | Backtick, then select a signature |
 
-One native **Pinocchio** program, `heartrot`, owns every piece of game state and is deployed
-to the devnet base layer. At match start the treasury allocates an `ArenaState` account plus
-20 seat-indexed `Player` accounts and **delegates** all of them to a MagicBlock Ephemeral
-Rollup (`devnet-as`), where transactions are free and blocks are 50 ms. A **crank** — a row
-in the ER validator's own scheduler, signed and paid by the validator — calls `boss_tick`
-every 400 ms: it advances the bullet pool, resolves collisions, respawns the dead, and picks
-the boss's target. Players sign gameplay with a non-extractable WebCrypto session key held
-in IndexedDB, submitting straight to the ER; the browser predicts locally and reconciles
-against a sequence number, because real move-to-confirm latency from India is ~136–196 ms,
-not the 10 ms the marketing number suggests. When the fight ends, `settle()` cancels the
-crank, commits and undelegates all 21 accounts back to base layer, and an idempotent
-`write_leaderboard` records the run. The frontend is a Vite + React SPA served as free
-static assets from Cloudflare, and a single TypeScript Worker handles four cold-path routes
-under `/api/*` — onboarding, match start, settle, treasury health. `run_worker_first`
-restricts the Worker to exactly that prefix, so "gameplay never touches the backend" is
-enforced by the platform rather than by discipline.
+The original charged beam, movement and bow shots work with the existing raid program. In an arena running the upgraded rules, consecutive hits and well-timed dodges charge Heartburst. Its shockwave damages nearby boss parts, clears nearby projectiles and can finish the exposed core. Breaking boss parts unlocks blessings for contributing players. Fletching raises arrow damage, Vitality raises health and Resonance strengthens the next bursts. The HUD reads these values from each player's seat. Upgrading the public program and frontend is a separate release.
 
-The reasoning, the rejected alternatives and the 17 settled decisions are in
-[`docs/architecture/`](docs/architecture/). Read `01-architecture.md` first, then
-`03-risks-and-build-order.md`. Per-subsystem research lives in `docs/research/`.
+## What goes on chain
+
+The Pinocchio program owns the arena, the boss and a roster of up to 20 seats. The Worker creates and delegates them to a MagicBlock Ephemeral Rollup. A scheduled `boss_tick` advances the fight every 100 ms. The browser signs movement, shots, gates and combat actions with a session key and submits them directly to the rollup. It predicts motion between account updates and renders animation at the display's refresh rate.
+
+At settlement, the program cancels the crank and commits all three accounts back to Solana devnet. The Worker waits for the accounts to return before writing the result to the leaderboard. Session keys, sound and graphical effects live in the browser. The underlying design and rules are documented in [the architecture](docs/architecture/01-architecture.md) and [the game design spec](docs/architecture/00-game-design-spec.md).
 
 ### Four constraints that shape everything
 
@@ -61,7 +50,7 @@ These came out of research and are not negotiable at the code level:
 programs/heartrot/   native Pinocchio program — all game state and logic
 packages/client/     hand-written TypeScript SDK (no IDL: Pinocchio emits none)
 app/                 Vite + React SPA, built to app/dist
-worker/              Cloudflare Worker, 4 routes under /api/*
+worker/              Cloudflare Worker for enrollment, lifecycle, treasury and leaderboard
 tools/               px2svg.py and friends — sprite → SVG rig, build-time only
 docs/                architecture (read first) and research
 assets/sprites/      source pixel art
@@ -71,64 +60,36 @@ assets/sprites/      source pixel art
 
 ### Prerequisites
 
-Solana CLI with `cargo build-sbf` (verified against solana-cli 4.2.1 / platform-tools 1.54),
-Rust via rustup (`rust-toolchain.toml` pins the host toolchain), Node ≥ 20.18 and pnpm 10.
-
-### The on-chain half
+Node 24, pnpm 10 and the Solana CLI with `cargo build-sbf` are required for a full build. Rust uses the repository's pinned host toolchain.
 
 ```sh
-pnpm program:build                  # cargo build-sbf -> target/deploy/heartrot.so
-pnpm program:test                   # host-side unit tests
-pnpm program:lint                   # clippy, warnings denied
-solana program deploy target/deploy/heartrot.so --url devnet
+pnpm install --frozen-lockfile
+cp .env.example worker/.dev.vars
+cp app/.env.example app/.env
 ```
 
-Put the resulting program id into `PROGRAM_ID` in `worker/wrangler.jsonc`.
-
-### The web half
+Set the Worker secrets in `worker/.dev.vars` and the matching public Privy ID in `app/.env` to enable wallet sign-in. A guest-only frontend build can leave the public ID empty. Both builds require the Worker and validator connections to play.
 
 ```sh
-pnpm install
-cp .env.example worker/.dev.vars    # then fill it in; wrangler reads .dev.vars, not .env
-pnpm cf-types                       # generates worker/worker-configuration.d.ts (Env)
-pnpm dev                            # vite on :5173 + wrangler on :8787, /api proxied
+pnpm dev              # Vite plus local Worker, /api proxied to port 8787
+pnpm build            # Static frontend in app/dist
+pnpm typecheck
+pnpm program:test
+pnpm program:lint
+HEARTROT_TREASURY="$(solana address -k /path/to/test-treasury.json)" pnpm program:build
 ```
 
-`pnpm typecheck` runs `tsc` across all three packages.
+The SBF build embeds the public key of the treasury allowed to open matches. `worker/wrangler.jsonc` contains the public program ID and RPC routing. Deploy the program and matching frontend/Worker together when releasing new instructions. `pnpm ship` builds and publishes the Worker and frontend.
 
-To ship:
+## Verification
+
+The browser tests start an offline Surfpool validator, load the compiled SBF program and use two independent guest sessions. They seed the encounter and supply the tick clock. All player inputs still go through the frontend signer, and the tests inspect transaction receipts and account state.
+
+With a local frontend running, Chrome installed and Playwright available through `PW_HOME`, run the two probes.
 
 ```sh
-pnpm ship                           # vite build, then wrangler deploy (assets + Worker)
+PW_HOME=/path/to/playwright-project node scripts/dungeon-e2e.mjs http://127.0.0.1:5173
+PW_HOME=/path/to/playwright-project node scripts/dungeon-frames.mjs http://127.0.0.1:5173
 ```
 
-It is called `ship`, not `deploy`, because `pnpm deploy` is a pnpm builtin and would shadow
-the script. For the same reason, per-package invocations need an explicit `run`:
-`pnpm --filter @heartrot/worker run deploy`.
-
-Production secrets are not in any file — set them with
-`pnpm --filter @heartrot/worker exec wrangler secret put <NAME>`. `.env.example` lists every
-name.
-
----
-
-## Status: scaffold only
-
-Honest accounting, as of 2026-09-01:
-
-| | State |
-|---|---|
-| Workspace, toolchain, package and Cloudflare config | done — this commit |
-| `programs/heartrot` source | **not written.** The manifest exists; `src/` does not, so `cargo build` will not resolve until the program lands |
-| `packages/client` source | **not written** |
-| `app/src`, `worker/src` | **not written** — `pnpm dev` fails until they exist |
-| Devnet deployment | none. `PROGRAM_ID` is empty |
-| Spikes SP1–SP11 in `03-risks-and-build-order.md` | **none run.** SP1 (Pinocchio + ER hello-world) and SP2 (crank CU ceiling) gate everything downstream |
-| Art pipeline | `tools/px2svg.py` and sprites exist; `svg_slice.py` and the hitbox JSON do not |
-
-> **Docs say Anchor; the code is Pinocchio.** `docs/architecture/` was written when the
-> decision was "one plain Anchor program" (D1/D2), and its Rust snippets use `#[account]`
-> and `#[zero_copy]`. The stack was subsequently changed to native Pinocchio 0.11 +
-> `ephemeral-rollups-pinocchio` 0.17. Every *constraint*, account layout, PDA seed, sequence
-> and cost figure in those documents still holds verbatim — only the framework syntax around
-> them does not. The docs have not been amended.
+Set `HEADED=1` on X11 for an offscreen hardware frame measurement. The report includes the viewport, raster resolution, sustained FPS and frame-time percentiles.

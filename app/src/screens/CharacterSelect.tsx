@@ -16,8 +16,6 @@
  * read at a glance in a crowd of twenty.
  */
 
-import { useLogout } from '@privy-io/react-auth';
-
 import { useSelect, useStore } from '../state/store';
 
 /**
@@ -40,9 +38,8 @@ const SKINS = [
   { name: 'Argent', note: 'Green-silver.' },
 ] as const;
 
-export function CharacterSelect() {
+export function CharacterSelect({ logout }: { logout?: () => Promise<void> }) {
   const store = useStore();
-  const { logout } = useLogout();
   const skinId = useSelect((s) => s.skinId);
 
   return (
@@ -93,7 +90,7 @@ export function CharacterSelect() {
           void store.signOut(logout);
         }}
       >
-        Use a different wallet
+        {logout ? 'Use a different wallet' : 'Return to raid entrance'}
       </button>
     </section>
   );

@@ -566,6 +566,7 @@ pub fn init_arena(
         // `Arena::begin_fight()` at the flip into FIGHTING. Zero means "not scheduled" for
         // both, which is what `tick.rs` already tests for.
         state.phase = PHASE_LOBBY;
+        state.raid_combat_version = 1;
         state.arena_id = arena_id;
         state.incarnation = incarnation;
         // The crank signer PDA derives from this key, so it is what `boss_tick` authorizes

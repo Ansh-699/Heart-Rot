@@ -48,6 +48,28 @@ import { VIEW_ARENA } from './viewport';
  * Render as `{BOSS_ARENA}` as the FIRST child of `#camera` while the room on screen is
  * the arena. Do not wrap it, do not give it a key that changes, do not pass it anything.
  */
+/** Only the distant north wall changes by raid tier. The painted dais and boss crop
+ * remain in the exact coordinates used by the program and the limb atlas. */
+export const RAID_BACKDROPS = [1, 2, 3].map(floor => (
+  <g key={floor} aria-hidden="true" pointerEvents="none">
+    <defs>
+      <linearGradient id="raid-wall-fade" x2="0" y2="1">
+        <stop offset="0" stopColor="white" stopOpacity=".85"/>
+        <stop offset=".53" stopColor="white" stopOpacity=".84"/>
+        <stop offset="1" stopColor="black"/>
+      </linearGradient>
+      <mask id="raid-wall-depth" maskUnits="userSpaceOnUse" x="-49" y="-52" width="1122" height="237">
+        <rect x="-49" y="-52" width="1122" height="237" fill="url(#raid-wall-fade)"/>
+      </mask>
+    </defs>
+    <g mask="url(#raid-wall-depth)">
+      <svg x="-49" y="-52" width="1122" height="237" viewBox="0 0 1672 350" overflow="hidden" preserveAspectRatio="none">
+        <image href={`/dungeon/floor-${floor}.webp`} width="1672" height="941" style={{ imageRendering: 'auto' }}/>
+      </svg>
+    </g>
+  </g>
+));
+
 export const BOSS_ARENA: ReactElement = (
   <g
     id="boss-arena"

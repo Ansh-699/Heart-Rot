@@ -24,7 +24,9 @@
  * next to the measurement that justified it.
  */
 
-@import url('https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+@font-face { font-family: Silkscreen; src: url('/fonts/silkscreen.woff2') format('woff2'); font-display: swap; }
+@font-face { font-family: 'IBM Plex Mono'; src: url('/fonts/ibmplexmono.woff2') format('woff2'); font-display: swap; }
+@font-face { font-family: 'Jacquard 24'; src: url('/fonts/jacquard24.woff2') format('woff2'); font-display: swap; }
 
 :root {
   /*
@@ -1089,16 +1091,7 @@ h3 {
    * player who presses backtick, reads a number and goes back to the fight — which is the
    * whole point of an instrument you leave open.
    *
-   * Same discipline `.hud` already ships (`ui/Hud.tsx`'s block): `none` on the surface,
-   * `auto` on the things that are actually controls. It is a READOUT — the numbers are
-   * glanced at, never clicked — so the only interactive parts are the drag grip and its
-   * two buttons, and everything else is a window onto the arena behind it.
-   *
-   * Two costs, both taken deliberately. Wheel-scrolling the panel body is gone with the
-   * hit-testing (the wheel now lands on the stage, which does not scroll), so on a window
-   * short enough for `max-height` to bite, rows below the fold are unreachable; the panel
-   * is ~700 px and the clip only starts under a ~724 px viewport. Selecting a value to
-   * copy is gone too. Neither is worth a quarter of the play area.
+   * Only the grip, its controls and individual transaction links receive pointer input.
    */
   pointer-events: none;
   display: flex;
@@ -1140,7 +1133,7 @@ h3 {
   cursor: grab;
   touch-action: none;
   user-select: none;
-  /* The only part of the panel that opts back in to hit-testing, against the
+  /* The grip opts back in to hit-testing, against the
      `pointer-events: none` on `.dev`. `pointer-events` INHERITS, so the reset button and
      the close button — both children of the head — come back with it and `.dev button` is
      not a second rule. The head is ~20px of the panel's ~700. */
@@ -1249,7 +1242,7 @@ h3 {
 }
 .dev-tx {
   display: grid;
-  grid-template-columns: 2.6rem 1fr auto;
+  grid-template-columns: 6.5ch 1fr auto;
   column-gap: 6px;
   align-items: baseline;
   font-size: 11px;
@@ -1264,6 +1257,11 @@ h3 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+a.dev-tx-sig {
+  pointer-events: auto;
+  color: var(--ink);
+  text-underline-offset: 2px;
 }
 .dev-tx-ms {
   justify-self: end;

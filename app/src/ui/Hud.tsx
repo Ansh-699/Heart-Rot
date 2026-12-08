@@ -64,6 +64,7 @@ import {
 } from '@heartrot/client';
 
 import { shotAllowed } from '../input/controls';
+import { RaidAbilities, type RaidControls } from './RaidAbilities';
 import { isMuted, play, setMuted, type SfxName } from '../render/sfx';
 import { SKIN_COLORS } from '../screens/CharacterSelect';
 import { leaveWay, pushWay } from '../render/SideRooms';
@@ -381,7 +382,7 @@ const CALM_AFTER_MS = 4_000;
  * The whole HUD, three nodes. Everything is `position: fixed`, so it renders the same on
  * either side of the gate and the caller places nothing.
  */
-export function Hud() {
+export function Hud({ abilities }: { abilities: RaidControls }) {
   const calm = useCalm();
   const hidden = useHideKey();
   const hurt = useHurt();
@@ -393,14 +394,10 @@ export function Hud() {
         <Hint />
         <Top />
         <Corner />
+        <RaidAbilities {...abilities} />
       </div>
       <Fallen />
       <Verdict />
-      {/* Outside .hud-layer: that layer fades and hides, this must not. CSS shows it only
-          under (pointer: coarse) and (orientation: portrait). */}
-      <div className="hud-rotate" role="status">
-        Turn your phone sideways to play
-      </div>
     </>
   );
 }

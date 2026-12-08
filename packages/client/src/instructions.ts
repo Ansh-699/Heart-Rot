@@ -48,7 +48,7 @@ import {
   type InstructionWithData,
 } from '@solana/kit';
 
-import { MAX_SEATS, N_CLASSES, type ShotTier } from './layout';
+import { MAX_SEATS, N_CLASSES, RAID_ACTIONS, type RaidAction, type ShotTier } from './layout';
 import {
   DELEGATION_PROGRAM_ID,
   MAGIC_CONTEXT_ID,
@@ -77,6 +77,7 @@ const IX_SETTLE = 9;
 const IX_WRITE_LEADERBOARD = 10;
 const IX_LEAVE_SEAT = 16;
 const IX_USE_DOOR = 17;
+const IX_RAID_ACTION = 18;
 const IX_COMMIT = 11;
 const IX_COMMIT_AND_UNDELEGATE = 12;
 const IX_REQUEST_ROLL = 13;
@@ -725,6 +726,33 @@ export function shoot(p: {
   };
 }
 
+/** Tag 18, session signed. The current incarnation prevents delayed actions crossing matches. */
+export function raidAction(p: {
+  programId: Address; arena: Address; boss: Address; players: Address; session: Address;
+  seat: number; incarnation: number; action: RaidAction;
+  /** Number of choices already observed on this seat. Binds a retry to its original rank. */
+  claimedBlessings?: number;
+}): HeartrotInstruction {
+  const action = RAID_ACTIONS.indexOf(p.action);
+  req(action !== -1, 'unknown raid action');
+  const { data, view } = alloc(IX_RAID_ACTION, 4);
+  data[1] = seatIndex(p.seat);
+  const claimed = p.claimedBlessings ?? 0;
+  if (action >= 2) req(claimed === 0 || claimed === 1, 'both blessing ranks already claimed');
+  data[2] = action >= 2 && claimed === 1 ? action + 3 : action;
+  view.setUint16(3, u16(p.incarnation, 'incarnation'), true);
+  return {
+    programAddress: p.programId,
+    accounts: [
+      { address: p.arena, role: AccountRole.WRITABLE },
+      { address: p.boss, role: AccountRole.WRITABLE },
+      { address: p.players, role: AccountRole.WRITABLE },
+      { address: p.session, role: AccountRole.READONLY_SIGNER },
+    ],
+    data,
+  };
+}
+
 /**
  * Tag 9 — end the match: set `phase = Settled`, cancel the crank, then
  * `commit_and_undelegate` all three accounts back to the base layer. ER, treasury-signed.
@@ -924,6 +952,18 @@ export function instructionsSelfCheck(): void {
   const a = '11111111111111111111111111111111' as Address;
   const common = { programId: a, arena: a, boss: a, players: a, session: a };
 
+  for (const [id, action] of RAID_ACTIONS.entries()) {
+    const ix = raidAction({ ...common, seat: 19, incarnation: 0x215, action });
+    ok([...ix.data].join(',') === [18, 19, id, 0x15, 2].join(','), 'raid action carries its incarnation');
+    ok(ix.accounts.map((a) => a.role).join(',') === [AccountRole.WRITABLE, AccountRole.WRITABLE,
+      AccountRole.WRITABLE, AccountRole.READONLY_SIGNER].join(','), 'raid actions require the seat signer');
+  }
+  for (const [id, action] of RAID_ACTIONS.slice(2).entries()) {
+    const ix = raidAction({ ...common, seat: 0, incarnation: 1, action, claimedBlessings: 1 });
+    ok(ix.data[2] === 5 + id, 'a retry carries the same blessing rank');
+  }
+  ok(threw(() => raidAction({ ...common, seat: 20, incarnation: 2, action: 'dodge' })), 'invalid action seat');
+  ok(threw(() => raidAction({ ...common, seat: 0, incarnation: -1, action: 'heartburst' })), 'invalid incarnation');
   const up = shoot({ ...common, seat: 19, dx: -6, dy: -120 });
   ok(up.data.length === 5, 'shoot is 5 bytes on the wire, tag included');
   ok(up.data[0] === IX_SHOOT && up.data[1] === 19, 'tag then seat');

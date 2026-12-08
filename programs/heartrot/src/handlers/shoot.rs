@@ -652,7 +652,7 @@ fn fire(
             return Err(HeartrotError::NotCharged.into());
         }
     }
-    let damage = tier.damage(class as u8);
+    let damage = tier.damage(class as u8) + slot.arrow_bonus();
 
     // Rate limit, in ticks. `saturating_add` rather than `+`: a `last_shot_tick`
     // close to u32::MAX must fail the comparison, not wrap into "ready".
@@ -731,6 +731,7 @@ fn fire(
     }
 
     slot.damage_dealt = slot.damage_dealt.saturating_add(dealt);
+    super::raid::record_shot(slot, dealt != 0, arena.tick, last_shot);
 
     Ok(())
 }
@@ -739,7 +740,7 @@ fn fire(
 /// or a finishing shot on a 1 HP part would score the full class damage on the
 /// leaderboard. Reaching 0 *is* being destroyed: [`walk_ray`] skips a zeroed part, so the
 /// limb detaches and the lane behind it opens with no second flag to set.
-fn drain(hp: &mut u16, damage: u16) -> u16 {
+pub(super) fn drain(hp: &mut u16, damage: u16) -> u16 {
     let dealt = (*hp).min(damage);
     *hp = hp.saturating_sub(damage);
     dealt
@@ -847,11 +848,33 @@ fn practice(
 
 /// See `docs/architecture/05-wire-abi.md` for the block, and [`parse_shot`] for the parser.
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+    let (seat, dx, dy, tier) = parse_shot(data)?;
+    with_seat(program_id, accounts, seat, |arena, boss, slot, _| {
+        if !phase_takes_fire(arena.phase) && !phase_takes_practice(arena.phase) {
+            return Err(HeartrotError::WrongPhase.into());
+        }
+
+        let slot_now = match tier {
+            Tier::Plain if phase_takes_fire(arena.phase) => 0,
+            _ => Clock::get()?.slot as u32,
+        };
+
+        fire(arena, boss, slot, dx, dy, tier, slot_now)
+    })
+}
+
+/// Verify the live roster, owner and PDA relationships before either combat instruction mutates state.
+pub(super) fn with_seat(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    seat: u8,
+    run: impl FnOnce(&mut Arena, &mut Boss, &mut PlayerSlot, &Address) -> ProgramResult,
+) -> ProgramResult {
     let [arena_account, boss_account, players_account, authority, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
 
-    let (seat, dx, dy, tier) = parse_shot(data)?;
+
 
     // Pinocchio validates nothing, so every one of these is hand-written and every
     // one of them is load-bearing. They run before any state is touched.
@@ -903,10 +926,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
         players.bump,
     )?;
 
-    if !phase_takes_fire(arena.phase) && !phase_takes_practice(arena.phase) {
-        return Err(HeartrotError::WrongPhase.into());
-    }
-
     let slot = players
         .slots
         .get_mut(seat as usize)
@@ -915,6 +934,12 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
     // The entire security perimeter, not one layer of it: this signer must be the
     // session key stored on the seat being fired from.
     assert_session_authority(slot, authority)?;
+    if arena.seat_occupied & (1u32 << seat) == 0 {
+        return Err(HeartrotError::SeatUnclaimed.into());
+    }
+    run(arena, boss, slot, &arena_key)
+}
+
 
     // The ER slot, from the sysvar `player::move_clock` stamps `last_move_tick` with — the
     // only clock a hold can be measured on (see the module docs). Read only for a held
@@ -925,13 +950,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
     // A practice shot reads it for every tier: the slot is both its rate limiter and the
     // only thing that changes when it fires, so a plain tap cannot skip the syscall the
     // way the fight's hot path does.
-    let slot_now = match tier {
-        Tier::Plain if phase_takes_fire(arena.phase) => 0,
-        _ => Clock::get()?.slot as u32,
-    };
 
-    fire(arena, boss, slot, dx, dy, tier, slot_now)
-}
 
 #[cfg(test)]
 mod tests {
@@ -1051,6 +1070,23 @@ mod tests {
         slot.hp = 100;
         slot.hp_max = 100;
         slot
+    }
+
+    #[test]
+    fn earned_fletching_applies_to_real_arrows_and_only_raid_hits_build_charge() {
+        let lane = survey();
+        for (gifts, damage) in [(0, 40), (1, 43), (5, 46)] {
+            let mut arena = arena_fighting();
+            let mut boss = standing_boss();
+            let mut slot = shooter(&lane);
+            slot.gifts_event = gifts;
+            shoot_lane(&lane, &mut arena, &mut boss, &mut slot);
+            assert_eq!(slot.damage_dealt, damage);
+            assert_eq!((slot.raid_charge, slot.hit_streak), (14, 1));
+            slot.zone = ZONE_RANGE;
+            fire(&mut arena, &mut boss, &mut slot, 0, -100, Tier::Plain, 1000).unwrap();
+            assert_eq!((slot.raid_charge, slot.hit_streak, slot.damage_dealt), (14, 1, damage));
+        }
     }
 
     fn arena_fighting() -> Arena {
