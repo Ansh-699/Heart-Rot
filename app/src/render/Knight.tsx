@@ -6,7 +6,7 @@
  */
 import { memo, useEffect, useRef, useState, type CSSProperties, type Ref } from 'react';
 
-import { MAP_TILE, RAID_EVENTS, decodeAim, shotAdvanced, type PlayerSlot, type ShotTier,
+import { MAP_TILE, MOVE_MS, RAID_EVENTS, decodeAim, shotAdvanced, type PlayerSlot, type ShotTier,
   ZONE_ARENA,
 } from '@heartrot/client';
 
@@ -22,11 +22,12 @@ import { play } from './sfx';
 import { FACING_UNIT, HP_BAR_W, PAL, SELF_SNAP } from './sprites';
 import ranger from './ranger.webp';
 import rangerActions from './ranger-actions.webp';
+import rangerStride from './ranger-stride.webp';
 import './ranger-motion.css';
 
-// Fetch both sheets while the session opens so the first moving pose is already available.
+// Warm the artwork before the first predicted step or shot.
 if (typeof Image !== 'undefined') {
-  for (const src of [ranger, rangerActions]) new Image().src = src;
+  for (const src of [rangerStride, ranger, rangerActions]) new Image().src = src;
 }
 
 // ---------------------------------------------------------------------------
@@ -149,7 +150,7 @@ function initialWalk(slot: PlayerSlot): Walk {
 function advance(st: Walk, slot: PlayerSlot): void {
   const dx = slot.x - st.x;
   const dy = slot.y - st.y;
-  const snapped = Math.abs(dx) + Math.abs(dy) > SNAP;
+  const snapped = slot.zone !== st.zone || Math.abs(dx) + Math.abs(dy) > SNAP;
   st.d = snapped ? 0 : st.d + Math.hypot(dx, dy);
   st.x = slot.x;
   st.y = slot.y;
@@ -172,9 +173,11 @@ function advance(st: Walk, slot: PlayerSlot): void {
   st.lastShotTick = slot.lastShotTick;
 }
 
-/** The four-frame cycle: contact, pass, contact, pass. One frame per tile stepped. */
+// At the normal step rate each foot carries weight for three steps and passes for two.
+const WALK_POSES = ['walk0', 'walk1', 'walk2', 'walk3'] as const;
+const FRAME_DISTANCE = 2.5 * MAP_TILE;
 function walkPose(d: number): Pose {
-  return `walk${Math.floor(d / MAP_TILE) & 3}` as Pose;
+  return WALK_POSES[Math.floor(d / FRAME_DISTANCE) % WALK_POSES.length]!;
 }
 
 // ---------------------------------------------------------------------------
@@ -219,9 +222,9 @@ export interface KnightProps {
  * How long a seat must go without an accepted step before it is standing again.
  *
  * The memo comparator skips identical positions, so a stationary seat may receive
- * no further render. Return to idle five ER slots after its last displacement.
+ * no further render. Allow three movement intervals for a delayed peer update before planting both feet.
  */
-const IDLE_MS = 250;
+const IDLE_MS = 3 * MOVE_MS;
 /** How long the `loose` frame holds after a shot before the arm comes back. */
 const LOOSE_MS = 300;
 /** One pulse of the ready glow. */
@@ -238,29 +241,36 @@ const TINTS = ['hue-rotate(185deg) brightness(1.24)', 'hue-rotate(20deg) brightn
 type RangerPose = Pose | 'dodge' | 'brace' | 'recover';
 type Reaction = 'loose' | 'dodge' | 'brace' | 'recover';
 
-function rangerFrame(pose: RangerPose): readonly [string, number] {
+const STRIDE_ROW: Record<Dir, number> = { n: 0, ne: 1, e: 2, se: 3, s: 4 };
+const STRIDE_COL = { idle: 0, walk0: 1, walk1: 2, walk2: 3, walk3: 4 } as const;
+
+function rangerFrame(dir: Dir, pose: RangerPose): readonly [sheet: string, column: number, row: number, grid: number] {
   switch (pose) {
-    case 'walk0': return [ranger, 1];
-    case 'walk2': return [rangerActions, 0];
+    case 'idle':
+    case 'walk0':
+    case 'walk1':
+    case 'walk2':
+    case 'walk3':
+      return [rangerStride, STRIDE_COL[pose], STRIDE_ROW[dir], 5];
+  }
+  const row = dir === 'n' || dir === 'ne' ? 0 : dir === 'e' ? 1 : 2;
+  switch (pose) {
     case 'draw':
-    case 'recover': return [rangerActions, 1];
+    case 'recover': return [rangerActions, 1, row, 3];
     case 'brace':
-    case 'dodge': return [rangerActions, 2];
-    case 'charge0':
-    case 'charge1':
-    case 'loose': return [ranger, 2];
-    default: return [ranger, 0];
+    case 'dodge': return [rangerActions, 2, row, 3];
+    case 'fallen': return [ranger, 0, row, 3];
+    default: return [ranger, 2, row, 3];
   }
 }
 
 export function RaiderSprite({ dir = 's', pose = 'idle', skin, flash = false, opacity, ref }: {
   dir?: Dir; pose?: RangerPose; skin: SkinId; flash?: boolean; opacity?: number; ref?: Ref<SVGSVGElement>;
 }) {
-  const row = dir === 'n' || dir === 'ne' ? 0 : dir === 'e' ? 1 : 2;
-  const [sheet, col] = rangerFrame(pose);
+  const [sheet, col, row, grid] = rangerFrame(dir, pose);
   return <svg ref={ref} x={-26} y={-29} width={52} height={52} viewBox={`${col * 256} ${row * 256} 256 256`}
     opacity={opacity} overflow="hidden">
-    <image href={sheet} width={768} height={768}
+    <image href={sheet} width={grid * 256} height={grid * 256}
       style={{ imageRendering: 'auto', filter: flash ? 'brightness(0) invert(1)' : TINTS[skin] }} />
   </svg>;
 }
@@ -683,12 +693,12 @@ if (import.meta.env.DEV) {
   advance(st, slot({}));
   ok(st.d === 0 && st.shots === 0 && st.hurts === 0, 'a duplicate snapshot advances nothing');
 
-  // One tile stepped is one walk frame, and the cycle is contact / pass / contact / pass.
+  // One full left/right stride spans ten accepted tile steps.
   advance(st, slot({ x: 100 + MAP_TILE }));
   ok(st.d === MAP_TILE, 'one accepted move is one tile of stride');
-  ok(walkPose(0) === 'walk0' && walkPose(2 * MAP_TILE) === 'walk2', 'the contacts');
-  ok(walkPose(MAP_TILE) === 'walk1' && walkPose(3 * MAP_TILE) === 'walk3', 'the passes');
-  ok(walkPose(4 * MAP_TILE) === 'walk0' && walkPose(22) === 'walk1', 'the cycle wraps and a diagonal counts');
+  ok(walkPose(MAP_TILE) === 'walk0' && walkPose(5 * MAP_TILE) === 'walk2', 'opposite foot contacts');
+  ok(walkPose(3 * MAP_TILE) === 'walk1' && walkPose(8 * MAP_TILE) === 'walk3', 'both passing phases');
+  ok(walkPose(10 * MAP_TILE) === 'walk0', 'one complete stride');
 
   advance(st, slot({ x: 100 + MAP_TILE }));
   ok(st.d === MAP_TILE, 'an unchanged position adds no stride');
@@ -753,7 +763,10 @@ if (import.meta.env.DEV) {
   ok(!sameSeat(base, props({ x: 100 + MAP_TILE })), 'a step renders');
   ok(!sameSeat(base, props({ facing: 6 })), 'a turn renders');
   ok(!sameSeat(base, { ...base, eventStamp: 5 }), 'a confirmed dodge interrupts the gait');
-  ok(rangerFrame('walk0')[0] !== rangerFrame('walk2')[0], 'the two contact poses use opposite planted feet');
+  for (const { dir } of DIR_OF) {
+    const cells = ['idle', ...WALK_POSES].map(pose => rangerFrame(dir, pose as RangerPose).slice(1, 3).join(','));
+    ok(new Set(cells).size === 5, `${dir} has a standing pose and four distinct stride frames`);
+  }
   ok(!sameSeat(base, props({ zone: 1 })), 'entering the arena updates the health bar');
   ok(!sameSeat(base, props({ hp: 60 })), 'a hit renders');
   ok(!sameSeat(base, props({ hp: 0, deaths: 1 })), 'a death renders');

@@ -11,10 +11,6 @@
   animation: ranger-breathe 1.65s ease-in-out infinite alternate;
 }
 
-.ranger-posture[data-motion="full"][data-pose="walk0"] { transform: rotate(-3deg) scale(1.025,.96); }
-.ranger-posture[data-motion="full"][data-pose="walk1"] { transform: translateY(-1.7px) rotate(-1deg); }
-.ranger-posture[data-motion="full"][data-pose="walk2"] { transform: rotate(3deg) scale(1.02,.97); }
-.ranger-posture[data-motion="full"][data-pose="walk3"] { transform: translateY(-1.3px) rotate(1deg); }
 .ranger-posture[data-motion="full"][data-pose="draw"] { transform: rotate(2deg) scale(.98,.95); }
 .ranger-posture[data-motion="full"][data-pose="charge1"] { transform: rotate(-2deg) scale(1.035,.98); }
 
