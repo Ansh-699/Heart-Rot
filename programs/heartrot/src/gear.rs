@@ -29,7 +29,7 @@ pub const BAITED: usize = 37;
 pub const PRIMARY: usize = 38;
 const _: () = assert!(PRIMARY < crate::state::MAX_BULLETS && crate::state::MAX_SEATS == 20);
 
-fn put_word(arena: &mut Arena, index: usize, n: u32) {
+pub(crate) fn put_word(arena: &mut Arena, index: usize, n: u32) {
     for (i, byte) in n.to_le_bytes().into_iter().enumerate() {
         arena.bullets[index + i]._pad0 = byte;
     }

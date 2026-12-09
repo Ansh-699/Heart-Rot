@@ -904,6 +904,9 @@ impl Arena {
         if (self.phase != PHASE_FIGHTING && !floor_loss) || self.outcome != OUTCOME_UNDECIDED {
             return false;
         }
+        if outcome == OUTCOME_WIN {
+            crate::weekly::mark_win(self);
+        }
         self.outcome = outcome;
         self.phase = PHASE_SETTLING;
         true
