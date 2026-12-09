@@ -280,7 +280,7 @@
 //! magnitude is trusted: `(127, 127)` and `(1, 1)` are the same shot.
 //!
 //! `charged = 1` asks for `state::charged_damage` (2.5×) and is **granted by the chain, not
-//! by the byte**: the seat's last accepted step must be at least `state::CHARGE_SLOTS` (20)
+//! by the byte**: the seat's last accepted step must be at least `state::CHARGE_SLOTS` (100)
 //! ER slots old, measured as `Clock::get()?.slot − slots[seat].last_move_tick` — slot
 //! against slot, never against `Arena.tick`, which is a crank tick on another clock. A
 //! shorter hold is refused with [`crate::error::HeartrotError::NotCharged`] (`Custom(20)`)

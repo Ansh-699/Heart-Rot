@@ -52,7 +52,7 @@
  *
  * | Action | Chain rule | Mirrored as |
  * |---|---|---|
- * | `move`, any phase | `last_move_tick != clock.slot` (50 ms slots) | one send per 50 ms |
+ * | `move`, any phase | one step credit per five 10 ms ER slots | one send per 50 ms |
  * | `shoot` | `arena.phase == Fighting` -> else `WrongPhase` (6) | `live` below |
  * | `shoot` | `slot.zone == ZONE_ARENA` -> else `WrongZone` (9) | `live` below |
  * | `shoot` | `tick > last_shot_tick + CLASS_COOLDOWN_TICKS[class]` | {@link shotAllowed}, one tick of slack |
@@ -130,6 +130,7 @@ import {
   CLASS_COOLDOWN_TICKS,
   CLASS_KNIGHT,
   CLASS_PERIOD_MS,
+  MOVE_MS,
   PHASE_FIGHTING,
   PHASE_MUSTERING,
   PHASE_LOBBY,
@@ -143,11 +144,8 @@ import {
   type ShotTier,
 } from '@heartrot/client';
 
-/** Pump period. One ER slot — the finest granularity any gate above is expressed in. */
-const PUMP_MS = 50;
-
-/** Move gate. One ER slot — the chain's own floor, not a tunable. */
-const MOVE_MS = 50;
+/** Pump at the same nominal cadence as walking. */
+const PUMP_MS = MOVE_MS;
 
 /**
  * Floor on the wall time between two moves that actually left, and the amount of a stolen
@@ -373,11 +371,7 @@ function playable(phase: number): boolean {
 }
 
 function moveAllowed(now: number, lastMoveAt: number): boolean {
-  // One rule for every phase, because the chain now has one rule for every phase. The
-  // budget is wall clock rather than the observed tick: the gate it mirrors is the ER
-  // slot, and a client cannot see slots — 50 ms IS one slot, which is the floor. There is
-  // no number below this that the chain would accept or that anything could observe, so
-  // this is "as fast as the network allows" in the literal sense rather than a taste.
+  // Movement uses the same five-slot period in every phase.
   return now - lastMoveAt >= MOVE_MS;
 }
 

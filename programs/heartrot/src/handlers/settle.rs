@@ -58,8 +58,7 @@ pub const IX_BOSS_TICK: u8 = 8;
 pub const HYDRA_TASK_ID: i64 = -1;
 
 /// The routed devnet ERs produce 10 ms slots. Hydra schedules in slots.
-const ER_BLOCK_TIME_MS: u32 = 10;
-const TICK_INTERVAL_SLOTS: u64 = crate::state::TICK_MS.div_ceil(ER_BLOCK_TIME_MS) as u64;
+const TICK_INTERVAL_SLOTS: u64 = crate::state::TICK_MS.div_ceil(crate::state::SLOT_MS) as u64;
 const TICK_ITERATIONS: u64 = (MUSTER_TICKS as u64 + ENRAGE_TICKS as u64) * 5 / 4;
 const _: () = assert!(TICK_ITERATIONS >= (MUSTER_TICKS + ENRAGE_TICKS + ROLL_TIMEOUT_TICKS) as u64);
 const TICK_META_COUNT: usize = 4;
@@ -544,7 +543,7 @@ mod tests {
         assert_ne!(address, arena_crank_address(&Address::new_from_array([3; 32])));
         assert_ne!(address, find_ephemeral_crank_pda(&[4; 32], arena.as_array()).0);
         assert_eq!(
-            TICK_INTERVAL_SLOTS * ER_BLOCK_TIME_MS as u64,
+            TICK_INTERVAL_SLOTS * crate::state::SLOT_MS as u64,
             crate::state::TICK_MS as u64
         );
     }

@@ -439,87 +439,20 @@ fn gate_refusal(slot: &PlayerSlot, locked: Option<u8>) -> Result<u8, ProgramErro
 // Shared validation
 // ---------------------------------------------------------------------------
 
-/// The clock the `move` rate limiter stamps into `last_move_tick`.
-///
-/// `arena.tick` is the contract's source (D16) and is correct during a fight. It is
-/// *not* correct in the lobby: `boss_tick` returns before incrementing unless
-/// `phase == PHASE_FIGHTING`, so a tick-only limiter would grant each player exactly
-/// one lobby move ever and then freeze them short of the gate — no match could ever
-/// start. The ER's 50 ms slot is the only other monotonic counter available on this
-/// side of the boundary, so the lobby uses that. The open arena makes this more
-/// load-bearing, not less: the lobby is now 60x20 tiles of unobstructed floor and the
-/// gate is one 8-tile slot in the far wall, so the walk to it is a long straight run
-/// that a one-move-per-400 ms limiter would turn back into wading.
-///
-/// The comparison against the stamp is `!=`, not `>`. Swapping sources at the phase
-/// flip leaves a stamp from the other clock in the field (a slot number dwarfs a
-/// tick), and `>` would then freeze every player for the entire match. Neither clock
-/// can be rewound by a caller, so `!=` is exactly as tight: one accepted move per
-/// tick while fighting, one per 50 ms slot in the lobby.
-///
-/// The stamp this writes is now read by a second rule: `shoot::fire` measures the charged
-/// shot's hold as `Clock::get()?.slot − last_move_tick`, slot against slot. That is only a
-/// duration because this function stamps the slot in **every** phase — the day it returns
-/// `arena.tick` for any phase again, a charge becomes a subtraction across two clocks.
-///
-/// ponytail: `slot as u32` truncates, so one move is dropped every ~2^32 slots
-/// (~6.8 years of ER uptime). Widening `last_move_tick` is a layout change; it is
-/// not worth one.
-fn move_clock(arena: &Arena) -> Result<u32, ProgramError> {
-    // The ER slot, in every phase.
-    //
-    // This used to return `arena.tick` during a fight, and that single line was the whole
-    // of "the game feels sluggish": `MOVE_STEP` is one 16-unit tile and the gate is one
-    // move per clock unit, so a 400 ms tick capped movement at 2.5 tiles a second across
-    // a 64-tile arena — twenty-five seconds to cross it. The lobby, which already used
-    // the 50 ms slot, moved eight times faster, so walking to the gate felt fine and the
-    // raid itself felt like wading.
-    //
-    // Raising the crank instead would have worked and cost far more: every tick-denominated
-    // constant in the simulation (bullet velocity, the volley interval, the enrage deadline,
-    // the shot cooldown) is expressed in ticks and would have to be rescaled together,
-    // and the validator would do 4-8x the work to produce a purely visual result that
-    // interpolation already provides. The boss simulation is genuinely happy at 400 ms;
-    // only the player's input gate needed to be finer than the simulation it feeds.
-    //
-    // The limiter is not weakened, only re-scaled: still exactly one move per clock unit,
-    // and the ER coalesces account notifications to one per 50 ms slot anyway, so this is
-    // the finest granularity a client could observe its own move landing at.
-    let _ = arena;
+/// All phases record raw ER slot numbers. On-chain account timestamps use the
+/// low 32 bits; subtraction by readers wraps at the same width.
+fn move_clock(_arena: &Arena) -> Result<u32, ProgramError> {
     Ok(Clock::get()?.slot as u32)
 }
 
-/// The stamp an accepted step leaves in `last_move_tick`: `now`, or one slot EARLIER when
-/// the seat had rested a whole slot or more. One slot of credit, and nothing wider.
-///
-/// Measured on devnet with the plain `last_move_tick == now` refusal (Sep 7 2026, one
-/// guest, a direction key held 40 s on the lobby floor, `getSignatureStatuses` on every
-/// send, three runs): 68 of 599, 22 of 712 and 15 of 840 sends refused `RateLimited`, and
-/// 94 of those 105 landed in the SAME slot as the send before them. The client sends once
-/// per 50 ms slot, but the POST to Singapore jitters (p50 78-154 ms, p95 430-460 ms), so
-/// two sends 50 ms apart on the keyboard land in one slot — one step in eight on a loaded
-/// link, one in fifty on a calm one — and the second is thrown away: a 16-unit pull-back
-/// on the player's own screen and a 100 ms hole on everyone else's. Replaying those
-/// verdicts under this rule accepts 586, 712 and 839 (capacity 3 would take 598, 712 and
-/// 840, and a limiter that wide stops being one).
-///
-/// The rule is a two-token bucket refilling one per slot, stored in the field that already
-/// exists: `last_move_tick == now` still refuses, so the second step of a straddling pair is
-/// taken only because the first stamped the slot BEFORE it, and a third in the same slot
-/// finds the stamp at `now` and is refused. Over any run of `n` slots at most `n + 1`
-/// steps land; a flood is still one step per slot on average, which is the whole of what
-/// the limiter promised (D16/R12).
-///
-/// Two readers see a stamp up to one slot early and both tolerate it: `shoot::fire`'s
-/// charge hold can be granted 50 ms sooner than the stand it measures, inside the 250 ms
-/// margin the client already waits on top; the Worker's idle sweep measures five minutes.
-/// `wrapping_sub` for the same reason `shoot` uses it: the slot is truncated to 32 bits.
-fn banked(last: u32, now: u32) -> u32 {
-    if now.wrapping_sub(last) >= 2 {
-        now.wrapping_sub(1)
-    } else {
-        now
-    }
+/// Accumulate one step every MOVE_SLOTS, retaining at most one extra step. The
+/// last movement timestamp stays exact so charge timing is independent of burst credit.
+fn movement_credit(slot: &PlayerSlot, now: u32) -> Option<u8> {
+    let period = state::MOVE_SLOTS;
+    let saved = u32::from(slot.facing >> state::MOVE_CREDIT_SHIFT).min(period);
+    let earned = now.wrapping_sub(slot.last_move_tick).min(2 * period);
+    let remaining = (saved + earned).min(2 * period).checked_sub(period)?;
+    Some((remaining as u8) << state::MOVE_CREDIT_SHIFT)
 }
 
 /// Walking and dodging share walls, the zone bounds, the raised dais, and the boss body.
@@ -543,22 +476,12 @@ pub(super) fn dash(slot: &mut PlayerSlot, now: u32) {
     slot.last_move_tick = now;
 }
 
-/// Land an accepted step on the seat: position, body direction, the client's sequence
-/// echo and the rate-limit stamp, in one write.
-///
-/// `last_move_seq` echoes the client's input sequence number back. Without it an arriving
-/// position is ambiguous as to which input produced it and prediction cannot be
-/// reconciled; the symptom is rubber-banding for every player (D14).
-///
-/// Split out of [`move_player`] for one reason: `facing` is also where `shoot::fire` parks
-/// the charged-shot flag (`state::CHARGED_SHOT_BIT`), and this write assigning a **bare
-/// octant** is what clears it — a step ends the drawn arrow's lifetime with no second field
-/// to expire. That is a rule the client mirrors, so it is asserted below against this
-/// function rather than read off an assignment inside a handler no host test can call.
-fn commit_move(slot: &mut PlayerSlot, dir: u8, (x, y): (i16, i16), seq: u16, now: u32) {
+/// Store the raw movement timestamp and remaining step credit. The step clears
+/// the previous shot flags and echoes the sequence number for client reconciliation.
+fn commit_move(slot: &mut PlayerSlot, facing: u8, (x, y): (i16, i16), seq: u16, now: u32) {
     slot.x = x;
     slot.y = y;
-    slot.facing = dir;
+    slot.facing = facing;
     slot.last_move_seq = seq;
     slot.last_move_tick = now;
 }
@@ -926,15 +849,13 @@ pub fn move_player(
 
     // The rate limit. ER fees are zero, so this counter is the only thing standing
     // between one keypair and an unbounded flood (D16/R12).
-    if slot.last_move_tick == now {
-        return Err(HeartrotError::RateLimited.into());
-    }
+    let credit = movement_credit(slot, now).ok_or(HeartrotError::RateLimited)?;
 
     // Walls are the real dungeon out of `crate::map`, not a border ring: a corridor
     // mouth or a pillar rejects the step here exactly as the client's copy of the same
     // generated grid predicted it would.
     let (nx, ny) = next_step(slot, dx, dy).ok_or(HeartrotError::BlockedByWall)?;
-    commit_move(slot, dir, (nx, ny), seq, banked(slot.last_move_tick, now));
+    commit_move(slot, dir | credit, (nx, ny), seq, now);
     Ok(())
 }
 
@@ -1175,9 +1096,7 @@ pub fn use_door(program_id: &Address, accounts: &mut [AccountView], data: &[u8])
     if slot.hp == 0 {
         return Err(HeartrotError::PlayerDead.into());
     }
-    if slot.last_move_tick == now {
-        return Err(HeartrotError::RateLimited.into());
-    }
+    movement_credit(slot, now).ok_or(HeartrotError::RateLimited)?;
     let (zone, (x, y), facing) = door_crossing(slot)?;
     slot.zone = zone;
     slot.x = x;
@@ -1302,54 +1221,35 @@ mod tests {
         assert!(MOVE_STEP[0] == (0, -STEP) && MOVE_STEP[2] == (STEP, 0) && MOVE_STEP[4] == (0, STEP) && MOVE_STEP[6] == (-STEP, 0));
     }
 
-    /// The limiter as `move_player` runs it — the `== now` refusal, then `banked` on the
-    /// stamp — driven through the slot sequences the wire actually produces. A limiter is
-    /// wrong quietly in both directions: too tight and every eighth held step is thrown
-    /// away with no error under `skipPreflight`; too loose and a flood is free.
     #[test]
     fn the_limiter_takes_a_straddling_pair_and_still_caps_a_flood() {
-        let step = |last: &mut u32, now: u32| -> bool {
-            if *last == now {
-                return false;
-            }
-            *last = banked(*last, now);
+        fn step(slot: &mut PlayerSlot, now: u32) -> bool {
+            let Some(credit) = movement_credit(slot, now) else { return false; };
+            commit_move(slot, 2 | credit, (0, 0), 1, now);
             true
-        };
+        }
+        let mut slot = PlayerSlot { last_move_tick: 1_000, ..PlayerSlot::zeroed() };
+        assert!(!step(&mut slot, 1_004));
+        assert!(step(&mut slot, 1_005));
+        assert!(step(&mut slot, 1_017));
+        assert_eq!(slot.last_move_tick, 1_017, "a banked step records the actual slot");
+        assert!(step(&mut slot, 1_017));
+        assert!(!step(&mut slot, 1_017));
+        assert!(!step(&mut slot, 1_021));
+        assert!(step(&mut slot, 1_022));
 
-        // The claim stamps its own slot; the first step waits for the next one, as before.
-        let mut last = 1_000u32;
-        assert!(!step(&mut last, 1_000), "no step in the slot the seat was claimed in");
-        assert!(step(&mut last, 1_001));
-        assert_eq!(last, 1_001, "no rest, no credit");
-
-        // A rested seat banks one slot: a pair straddling into one slot is taken whole, a
-        // third in that slot is not.
-        assert!(step(&mut last, 1_010));
-        assert_eq!(last, 1_009, "a rested step stamps the slot before its own");
-        assert!(step(&mut last, 1_010), "the straddling second step lands");
-        assert_eq!(last, 1_010);
-        assert!(!step(&mut last, 1_010), "and a third in the same slot is refused");
-        assert!(step(&mut last, 1_011), "the next slot is open as ever");
-
-        // A flood is still one per slot: over any n slots at most n + 1 land, and a stream
-        // that never rests never rebuilds the credit.
-        let mut last = 5_000u32;
         let mut landed = 0;
-        for now in 5_002..5_102u32 {
+        for now in 2_000..2_100 {
             for _ in 0..4 {
-                if step(&mut last, now) {
-                    landed += 1;
-                }
+                landed += u32::from(step(&mut slot, now));
             }
         }
-        assert_eq!(landed, 101, "100 slots of flood land 100 + 1 steps");
+        assert_eq!(landed, 21, "one full second permits 20 steps plus a banked step");
 
-        // The slot is a truncated u64 and the stamp may sit at the wrap, as `shoot` allows.
-        let mut last = u32::MAX - 3;
-        assert!(step(&mut last, 0));
-        assert_eq!(last, u32::MAX, "a rested step across the wrap banks the slot before 0");
-        assert!(step(&mut last, 0), "and the pair still lands");
-        assert!(!step(&mut last, 0));
+        slot.last_move_tick = u32::MAX - 3;
+        slot.facing = 0;
+        assert!(!step(&mut slot, 0));
+        assert!(step(&mut slot, 1));
     }
 
     #[test]

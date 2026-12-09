@@ -23,7 +23,7 @@ registerHooks({ resolve(specifier, context, next) {
     throw error;
   }
 } });
-const { ARENA, BOSS, PLAYERS, BOSS_SPAWN, N_PARTS, PHASE_FIGHTING, ZONE_ARENA,
+const { ARENA, BOSS, PLAYERS, BOSS_SPAWN, N_PARTS, PHASE_FIGHTING, SLOT_MS, ZONE_ARENA,
   claimSeat, createRpc, confirmSignature, decodePlayers, decodeBoss, sendInstructions, u64le } = await import('@heartrot/client');
 const { identityFromGuest } = await import('../worker/src/auth.ts');
 const require = createRequire(process.env.PW_HOME ? resolve(process.env.PW_HOME, 'package.json') : import.meta.url);
@@ -86,7 +86,7 @@ export async function startSandbox({ partHp = 400, coreHp = 700 } = {}) {
     const socket = 'ws://127.0.0.1:' + wsPort;
     processHandle = spawn('surfpool', ['start', '--offline', '--no-deploy', '--no-tui', '--no-studio', '--yes',
       '--host', '127.0.0.1', '--port', String(httpPort), '--ws-port', String(wsPort), '--studio-port', String(studioPort),
-      '--slot-time', '60', '--airdrop-keypair-path', payerPath], { cwd: dir, stdio: 'ignore' });
+      '--slot-time', String(SLOT_MS), '--airdrop-keypair-path', payerPath], { cwd: dir, stdio: 'ignore' });
     let startError;
     processHandle.once('error', (error) => { startError = error; });
     async function rpc(method, params = []) {

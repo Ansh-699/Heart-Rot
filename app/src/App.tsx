@@ -585,8 +585,8 @@ function useGameplay(host: HTMLElement | null, link: Link) {
     // polls a second, for the refusals that mean something is wrong and that nothing else
     // will ever report: a rotated session key, a phase this client missed. Two refusals
     // are read and dropped on purpose, because they are the mirrors' own traffic:
-    // `RateLimited` (7) is two moves in one ER slot — `controls.ts` paces at 45 ms, UNDER
-    // the 50 ms slot, deliberately, and prediction absorbs the refusal — and `PlayerDead`
+    // `RateLimited` (7) can occur when a late input arrives before the next step credit.
+    // Prediction absorbs that refusal. `PlayerDead`
     // (8) is a send that was in flight when the roster said dead, which the `alive` gate
     // stops from repeating. Both used to pop up mid-fight as a notice over a game that was
     // behaving exactly as designed.

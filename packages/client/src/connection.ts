@@ -58,7 +58,7 @@ import {
 } from '@solana/kit';
 
 import { HEARTROT_ERRORS, HEARTROT_ERROR_HIGHEST } from './errors';
-import { SLOT_MS } from './layout';
+import { MOVE_MS, SLOT_MS } from './layout';
 
 // This package is shared by the browser and by workerd, so its tsconfig carries neither
 // the DOM lib nor Node types. `fetch` and `setTimeout` are web standards present in both
@@ -502,6 +502,7 @@ const BLOCKHASH_MAX_AGE_MS = 50_000;
 type CachedBlockhash = {
   lifetime: Parameters<typeof setTransactionMessageLifetimeUsingBlockhash>[0];
   fetchedAt: number;
+  maxAgeMs: number;
   /** Signatures already sent under this blockhash. See the dedupe in `sendInstructions`. */
   sent: Set<Signature>;
 };
@@ -526,10 +527,8 @@ const blockhashInFlight = new WeakMap<HeartrotRpc, Promise<CachedBlockhash>>();
  * Fetch a hash and install it, at most one fetch per `rpc` at a time.
  *
  * A refresh that comes back with the hash already held keeps that hash's `sent` set. The
- * ER's slot is 50 ms and `sendInstructions` now rotates about once per round trip
- * (~85 ms), so two refreshes landing inside one slot is ordinary traffic rather than a
- * curiosity — and a `sent` set reset there would let a repeated `shoot` past the dedupe as
- * a genuine duplicate signature.
+ * same blockhash can appear in concurrent refreshes. Clearing its set would allow a
+ * repeated shot to be sent twice with the same signature.
  */
 /** How long a blockhash fetch may hang before it is aborted and the single-flight latch released. */
 const BLOCKHASH_FETCH_TIMEOUT_MS = 5_000;
@@ -555,11 +554,19 @@ function refreshBlockhash(rpc: HeartrotRpc): Promise<CachedBlockhash> {
     // 85 ms p50 round trip and far under any window a player would sit through.
     .send({ abortSignal: AbortSignal.timeout(BLOCKHASH_FETCH_TIMEOUT_MS) })
     .then(
-      ({ value }) => {
+      ({ context, value }) => {
+        // On the ER and local validators, slot and block height advance together.
+        // A short 150-slot window at 10 ms needs a fresh hash after an idle second.
+        // Skipped base-layer slots can put the slot beyond the last valid height.
+        const slotsLeft = Number(value.lastValidBlockHeight - context.slot);
+        const maxAgeMs = slotsLeft > 0
+          ? Math.min(BLOCKHASH_MAX_AGE_MS, slotsLeft * SLOT_MS * 0.8)
+          : BLOCKHASH_MAX_AGE_MS;
         const prev = blockhashCache.get(rpc);
         const entry: CachedBlockhash = {
           lifetime: value,
           fetchedAt: Date.now(),
+          maxAgeMs,
           sent: prev?.lifetime.blockhash === value.blockhash ? prev.sent : new Set(),
         };
         blockhashCache.set(rpc, entry);
@@ -581,15 +588,10 @@ function refreshBlockhash(rpc: HeartrotRpc): Promise<CachedBlockhash> {
  * request.
  */
 function kickRefresh(rpc: HeartrotRpc): void {
-  // At most one rotation per ER slot. The hash only changes when the slot does, so a
-  // second fetch inside the same 50 ms window buys nothing and cannot make a repeated
-  // `shoot` unique either. Without it the rotation fires after every send: measured 1.3
-  // -> 11.0 getLatestBlockhash per second per seat on a replayed fight, which at twenty
-  // seats is ~195 extra requests a second landing on the same validator whose feed
-  // stalls the rest of this diff exists to recover from. With it the rate is bounded by
-  // the slot clock rather than by how fast the player moves.
+  // Keep rapid inputs within one 50 ms movement interval on the same refresh.
+  // The cache is shared by all sends using this RPC connection.
   const held = blockhashCache.get(rpc);
-  if (held !== undefined && Date.now() - held.fetchedAt < SLOT_MS) return;
+  if (held !== undefined && Date.now() - held.fetchedAt < MOVE_MS) return;
   void refreshBlockhash(rpc).catch(() => undefined);
 }
 
@@ -602,16 +604,15 @@ function kickRefresh(rpc: HeartrotRpc): void {
  * 135 ms with a cached hash, over three interleaved A/B runs of 130 samples per arm, and
  * again as +130.5/+143.4/+139.6/+167.1 ms on four runs of 224 sends.
  *
- * Stale-while-revalidate rather than a timer: a hash older than the TTL is still ~57 s
- * from expiry, so the send that notices serves the old one and lets the refresh land
- * behind it. No caller owns a timer; an idle match's freshness is `warmBlockhash`'s job.
+ * Refresh in the background while the hash has time left. Once it reaches the
+ * endpoint's safety margin, wait for a fresh hash before signing.
  */
 async function blockhashFor(rpc: HeartrotRpc): Promise<CachedBlockhash> {
   const entry = blockhashCache.get(rpc);
   if (entry === undefined) return refreshBlockhash(rpc);
 
   const age = Date.now() - entry.fetchedAt;
-  if (age >= BLOCKHASH_MAX_AGE_MS) return refreshBlockhash(rpc);
+  if (age >= entry.maxAgeMs) return refreshBlockhash(rpc);
   if (age >= BLOCKHASH_TTL_MS) kickRefresh(rpc);
   return entry;
 }
@@ -828,12 +829,13 @@ export async function connectionSelfCheck(): Promise<void> {
 
   let calls = 0;
   let blockhash = 'hash-a';
+  let height = 7000n;
   const stub = {
     getLatestBlockhash: () => ({
       send: async () => {
         calls += 1;
         await sleep(0);
-        return { value: { blockhash, lastValidBlockHeight: 1n } };
+        return { value: { blockhash, lastValidBlockHeight: height }, context: { slot: 1000n } };
       },
     }),
   };
@@ -860,7 +862,7 @@ export async function connectionSelfCheck(): Promise<void> {
   ok(calls === 2, 'and it kicked a refresh behind the caller');
   await sleep(1);
 
-  // The refresh returned the same hash — same 50 ms slot — so the dedupe memory survives
+  // The refresh returned the same hash — same slot — so the dedupe memory survives
   // it. Without this a repeated `shoot` gets a fresh empty set and sends a duplicate.
   ok(blockhashCache.get(rpc)?.sent.has('sig-1' as Signature) === true, 'same hash keeps `sent`');
 
@@ -873,4 +875,10 @@ export async function connectionSelfCheck(): Promise<void> {
   const fresh = (await warmBlockhash(rpc)) as CachedBlockhash;
   ok(calls === 3 && fresh !== stale, 'past the max age the caller waits for a new hash');
   ok(fresh.sent.size === 0, 'a new hash starts a new `sent` set');
+
+  height = 1150n;
+  const short = await refreshBlockhash(rpc);
+  ok(short.maxAgeMs === 1200, '150 fast slots expire before the two-second refresh interval');
+  short.fetchedAt = Date.now() - 1300;
+  ok((await blockhashFor(rpc)) !== short, 'short-lived hashes refresh before the next signed input');
 }

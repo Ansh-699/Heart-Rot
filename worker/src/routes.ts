@@ -37,6 +37,7 @@ import {
   SEED_BOSS,
   SEED_PLAYERS,
   TICK_MS,
+  SLOT_MS,
   beginMuster,
   claimSeat,
   confirmSignature,
@@ -874,7 +875,7 @@ function arenaIdField(body: unknown): bigint {
 /**
  * How long a seat may sit in the waiting area doing nothing before it is freed.
  *
- * Five minutes, in ER slots at 50 ms. The problem it solves is not idleness, it is
+ * Five minutes, measured in ER slots. The problem it solves is not idleness, it is
  * ABANDONMENT: a browser that closes without its unload beacon — a killed tab, a crashed
  * page, a phone that backgrounded — leaves `session_pubkey` set, and nothing on chain
  * notices. The crank does not run in a lobby, so no on-chain clock can reap them either.
@@ -884,7 +885,7 @@ function arenaIdField(body: unknown): bigint {
  * A real player idling here is bounced and their client takes a seat again, which costs
  * them a loader and nothing else; an abandoned one has no client left to rejoin.
  */
-const IDLE_SLOTS = (5 * 60 * 1000) / 50;
+const IDLE_SLOTS = (5 * 60 * 1000) / SLOT_MS;
 
 /** At most this many freed per request, so one join never pays for a whole dead lobby. */
 const IDLE_SWEEP_MAX = 6;
@@ -896,9 +897,8 @@ const IDLE_SWEEP_MAX = 6;
  * holds — and not by the player's session key, which is what makes an eviction possible at
  * all without the departed player's cooperation. The seat's own `last_move_tick` is the
  * clock: an ER slot, stamped by every step AND by the claim itself, so "never moved" and
- * "left an hour ago" are finally different numbers. `last_shot_tick` counts too, but only
- * when it is slot-shaped — in a fight that field holds an arena tick, five orders of
- * magnitude smaller, and reading one as a slot would make every fighter look idle.
+ * "left an hour ago" are finally different numbers. Outside the pit, practice shots
+ * also use raw ER slots and keep the seat active.
  *
  * Background, capped, and attached to a request already being served: the same shape as
  * {@link reapOne}, for the same reason. No cron and no timer.
@@ -912,12 +912,12 @@ function sweepIdleSeats(
     (async () => {
       try {
         const er = createRpc(args.erFqdn);
-        const now = Number(await er.getSlot().send());
-        // Slot-shaped means "within a plausible distance of the clock we just read".
-        const active = (slot: PlayersAccount['slots'][number]): number => {
-          const shot =
-            slot.lastShotTick <= now && now - slot.lastShotTick < 10_000_000 ? slot.lastShotTick : 0;
-          return Math.max(slot.lastMoveTick, shot);
+        const now = Number((await er.getSlot().send()) & 0xffff_ffffn);
+        // Timestamps on a lobby/side-room seat are raw low-32-bit slots.
+        // A zero last shot is also the sentinel for a seat that has never fired.
+        const idleSlots = (slot: PlayersAccount['slots'][number]) => {
+          const moveAge = (now - slot.lastMoveTick) >>> 0;
+          return slot.lastShotTick ? Math.min(moveAge, (now - slot.lastShotTick) >>> 0) : moveAge;
         };
         const stale = args.roster.slots
           .filter(
@@ -926,7 +926,7 @@ function sweepIdleSeats(
               slot.seat !== args.keep &&
               // Idle anywhere outside the pit: the waiting area, or the room behind its door.
               slot.zone !== ZONE_ARENA &&
-              now - active(slot) >= IDLE_SLOTS,
+              idleSlots(slot) >= IDLE_SLOTS,
           )
           .slice(0, IDLE_SWEEP_MAX);
         for (const slot of stale) {
@@ -941,7 +941,7 @@ function sweepIdleSeats(
           await confirmSignature(er, await sendInstructions(er, c.treasury, [ix]), {
             timeoutMs: ER_CONFIRM_MS,
           });
-          console.log(`sweepIdleSeats: freed seat ${slot.seat}, idle ${now - active(slot)} slots`);
+          console.log(`sweepIdleSeats: freed seat ${slot.seat}, idle ${idleSlots(slot)} slots`);
         }
       } catch (error) {
         // Best effort by design: the seat is still there for the next join to try again.

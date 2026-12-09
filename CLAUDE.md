@@ -53,8 +53,8 @@ as lag twice.
 - The blockhash cache in `packages/client/src/connection.ts`. Re-fetching per send costs two
   round trips to Singapore. (p50 295 → 127 ms.)
 - Static scene layers stay out of the per-notification path.
-- Every duration derives from `state::ticks_for()`. `MOVE_MS = 50` is one ER slot, the chain's
-  floor, not a tunable.
+- The raid clock ticks every 100 ms. Movement and charge use 10 ms ER slots. Walking
+  earns one step per five slots (50 ms) and banks at most one additional step.
 - `PlayerSlot` is 96 bytes; class 0 is the knight. Growing it grows every notification.
 
 ## Deploys are paired

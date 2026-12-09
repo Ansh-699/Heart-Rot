@@ -135,7 +135,7 @@ pub const OUTCOME_ENRAGE: u8 = 3;
 /// mattered: a tick count is a duration stored in units of a constant somewhere else,
 /// which is the fact-stored-twice shape behind every serious defect this project has had.
 ///
-/// Why 100 ms and not the 50 ms ER slot, which is genuinely the floor: bullet velocity is
+/// Why the simulation uses 100 ms: bullet velocity is
 /// integer units per tick in an `i8`, so a faster tick makes each step smaller and the
 /// direction quantisation coarser. At 400 ms a step was 48 units and the worst angular
 /// error ~0.6 degrees; at 100 ms it is 12 units and ~2.4 degrees; at 50 ms it would be 6
@@ -1245,7 +1245,13 @@ pub const CHARGE_MS: u32 = 1_000;
 /// phase); `Arena.tick` is a crank tick of [`TICK_MS`] and is a different clock. Never
 /// subtract one from the other — that trap already shipped once, as a MOVE pill that was
 /// permanently green in a fight.
-pub const SLOT_MS: u32 = 50;
+pub const SLOT_MS: u32 = 10;
+/// One walking step per 50 ms, with capacity for one extra step after resting.
+pub const MOVE_MS: u32 = 50;
+pub const MOVE_SLOTS: u32 = MOVE_MS / SLOT_MS;
+pub const MOVE_CREDIT_SHIFT: u8 = 5;
+pub const MOVE_CREDIT_MASK: u8 = 0b1110_0000;
+const _: () = assert!(MOVE_MS.is_multiple_of(SLOT_MS) && MOVE_SLOTS > 0 && MOVE_SLOTS <= 7);
 
 /// [`CHARGE_MS`] in ER slots: the gap `shoot::fire` requires between the seat's last
 /// accepted step and the slot the charged shot lands in. Slot-to-slot, so a client on a
@@ -1446,13 +1452,9 @@ pub struct PlayerSlot {
     /// Bits 0..2: the octant this seat last stepped or fired along, 0 N … 7 NW, y down —
     /// the sprite's body direction (the arrow is drawn from `class_aim`, at 1.90° rather
     /// than 45°). Bit 3, [`CHARGED_SHOT_BIT`]: the last shot was charged. Bit 4,
-    /// [`SUPER_SHOT_BIT`]: it was a super. Bits 5..7 are the last free bits in the slot.
-    ///
-    /// **A reader wants `facing & 7`**, and that is the client's job (`layout.ts` decodes
-    /// the octant and the two flags as three fields); nothing on chain reads the byte back.
-    /// Every on-chain writer assigns a bare octant — `move_player` and `enter_gate` — except
-    /// `shoot::fire`, which ORs the flags in. So a step clears them, which is the lifetime
-    /// of the in-flight arrow, with no second field to expire.
+    /// [`SUPER_SHOT_BIT`]: it was a super. Bits 5..7 store remaining movement
+    /// credit in ER slots, up to one step. Accounts written before this version have
+    /// zero credit and retain their original raw-slot timestamps.
     pub facing: u8,
     pub skin_id: u8,
     /// Class and last aim, packed:
@@ -1511,7 +1513,7 @@ pub struct PlayerSlot {
     /// fee-payer validation at all, so nothing debits a spammer and the network
     /// provides no economic backstop. These two counters *are* the rate limiter (D16).
     pub last_shot_tick: u32,
-    /// Rate limit for `move`: one accepted move per tick.
+    /// Raw ER slot of the latest accepted movement or seat claim.
     pub last_move_tick: u32,
     /// Cumulative, for the leaderboard.
     pub damage_dealt: u32,
@@ -2103,17 +2105,19 @@ mod rate_tests {
         // A duration shorter than one tick must still cost a tick, never zero.
         assert_eq!(ticks_for(1), 1, "a sub-tick cooldown is still a cooldown");
         assert_eq!(ticks_for(0), 1);
-        // The charge is counted in ER slots, never crank ticks: 1 s is 20 slots and would be
+        // The charge is counted in ER slots, never crank ticks: 1 s is 100 slots and would be
         // 10 ticks, and a chain that compared the two would let a step-then-fire through at
         // half the hold.
         assert_eq!(CHARGE_SLOTS * SLOT_MS, CHARGE_MS, "the charge stays 1 s");
-        assert_eq!(CHARGE_SLOTS, 20);
+        assert_eq!(CHARGE_SLOTS, 100);
         assert_eq!(
             SUPER_SLOTS * SLOT_MS,
             SUPER_MS,
             "the super hold stays 2.5 s"
         );
-        assert_eq!(SUPER_SLOTS, 50);
+        assert_eq!(SUPER_SLOTS, 250);
+        assert_eq!(CLASS_COOLDOWN_SLOTS, [80, 40]);
+        assert_eq!(MOVE_SLOTS, 5);
         assert_eq!(
             FURY_VOLLEY_INTERVAL_TICKS as u32 * TICK_MS,
             1_600,

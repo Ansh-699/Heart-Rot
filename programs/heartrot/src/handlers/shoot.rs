@@ -683,7 +683,7 @@ fn fire(
     // octant, so a step clears them too. That is exactly the lifetime of the arrow (or
     // the beam) a client draws from it, and it costs no field — the slot has none left to
     // give.
-    slot.facing = facing | tier.facing_bits();
+    slot.facing = (slot.facing & crate::state::MOVE_CREDIT_MASK) | facing | tier.facing_bits();
     slot.set_aim(dx, dy);
 
     // A miss collects nothing and the cooldown above was already spent — that is
@@ -837,7 +837,7 @@ fn practice(
     slot.last_shot_tick = slot_now;
     // Byte for byte what `fire` writes, and for the same reason: the tier's flags ride
     // bits 3 and 4, a step clears them, and `set_aim` is the only writer of the aim byte.
-    slot.facing = facing | tier.facing_bits();
+    slot.facing = (slot.facing & crate::state::MOVE_CREDIT_MASK) | facing | tier.facing_bits();
     slot.set_aim(dx, dy);
     Ok(())
 }
@@ -1986,8 +1986,11 @@ mod tests {
         slot.zone = ZONE_LOBBY;
         let at = 1_000_000u32;
         let cd = CLASS_COOLDOWN_SLOTS[class_of(&slot)];
+        let credit = 3 << crate::state::MOVE_CREDIT_SHIFT;
+        slot.facing |= credit;
 
         fire(&mut arena, &mut boss, &mut slot, s.aim.0, s.aim.1, Tier::Plain, at).expect("first");
+        assert_eq!(slot.facing & crate::state::MOVE_CREDIT_MASK, credit);
         // One slot short of the period is refused, and the stamp does not move.
         assert_eq!(
             fire(&mut arena, &mut boss, &mut slot, s.aim.0, s.aim.1, Tier::Plain, at + cd - 1)

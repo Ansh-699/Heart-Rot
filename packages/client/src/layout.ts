@@ -273,7 +273,9 @@ export type ShotTier = 0 | 1 | 2;
  * judged in these; `Arena.tick` is a crank tick on another clock and must never be
  * compared with one.
  */
-export const SLOT_MS = 50;
+export const SLOT_MS = 10;
+/** Nominal walk cadence, five ER slots per tile. */
+export const MOVE_MS = 50;
 
 /** `state::SUPER_MS` — the hold for tier 2. Margin for send latency belongs in the client. */
 export const SUPER_MS = 2_500;
@@ -1378,7 +1380,7 @@ export function layoutSelfCheck(): void {
     v.setUint8(s + PLAYER_SLOT.offsets.zone, ZONE_ARENA);
     v.setUint8(s + PLAYER_SLOT.offsets.facing, 3 | (1 << CHARGED_SHOT_BIT)); // SE, charged
     const s1 = PLAYERS.offsets.slots + 1 * PLAYER_SLOT.size;
-    v.setUint8(s1 + PLAYER_SLOT.offsets.facing, 6 | (1 << SUPER_SHOT_BIT)); // W, super
+    v.setUint8(s1 + PLAYER_SLOT.offsets.facing, 6 | (1 << SUPER_SHOT_BIT) | (5 << 5)); // W, super, one banked move
     v.setUint8(s + PLAYER_SLOT.offsets.skin_id, 2);
     v.setUint8(s + PLAYER_SLOT.offsets.class_aim, CLASS_MASK | 0x38); // archer, aiming (1, -2)
     v.setInt16(s + PLAYER_SLOT.offsets.x, 512, true);
@@ -1412,7 +1414,7 @@ export function layoutSelfCheck(): void {
     // every charged shot.
     ok(last.facing === 3 && last.chargedShot, 'facing is the octant, chargedShot is bit 3');
     ok(!last.superShot, 'a charged shot is not a super');
-    ok(p.slots[1]!.facing === 6 && p.slots[1]!.superShot && !p.slots[1]!.chargedShot, 'superShot is bit 4, alone');
+    ok(p.slots[1]!.facing === 6 && p.slots[1]!.superShot && !p.slots[1]!.chargedShot, 'movement credit leaves the decoded facing and super flag intact');
     ok(p.slots[0]!.facing === 0 && !p.slots[0]!.chargedShot && !p.slots[0]!.superShot, 'a zeroed seat faces north, plain');
     ok(!p.slots[18]!.occupied, 'the stride did not smear into seat 18');
     ok(PLAYERS.offsets.slots + MAX_SEATS * PLAYER_SLOT.size <= PLAYERS.size, 'slots fit');
@@ -1479,14 +1481,14 @@ export function layoutSelfCheck(): void {
       ok(Number.isInteger(chargedDamage(c)) && chargedDamage(c) * CHARGED_DEN === CLASS_DAMAGE[c]! * CHARGED_NUM,
         `class ${c}: charged damage divides exactly, as the chain asserts`);
     }
-    ok(CHARGE_MS % SLOT_MS === 0 && CHARGE_MS / SLOT_MS === 20, 'the hold is a whole number of ER slots (20)');
+    ok(CHARGE_MS % SLOT_MS === 0 && CHARGE_MS / SLOT_MS === 100, 'one second is 100 ER slots');
     // The super: 5x on both rows, exact, above the charged shot, and a longer hold in slots.
     ok(superDamage(CLASS_ARCHER) === 100 && superDamage(CLASS_KNIGHT) === 200, '5x, both rows');
     for (let c = 0; c < N_CLASSES; c++) {
       ok(superDamage(c) * SUPER_DEN === CLASS_DAMAGE[c]! * SUPER_NUM && superDamage(c) > chargedDamage(c),
         `class ${c}: super damage divides exactly and beats charged`);
     }
-    ok(SUPER_MS % SLOT_MS === 0 && SUPER_SLOTS === 50 && SUPER_SLOTS > CHARGE_MS / SLOT_MS, 'the super hold is 50 slots, past the charge');
+    ok(SUPER_MS % SLOT_MS === 0 && SUPER_SLOTS === 250 && SUPER_SLOTS > CHARGE_MS / SLOT_MS, 'the super hold is 250 ER slots');
     // `>` rather than `!==`: both are literal types, and tsc rejects an inequality it can
     // already decide (TS2367). Above the charged bit and inside the byte is the same fact.
     ok(SUPER_SHOT_BIT > CHARGED_SHOT_BIT && SUPER_SHOT_BIT < 8, 'the super bit is its own, off the octant');
