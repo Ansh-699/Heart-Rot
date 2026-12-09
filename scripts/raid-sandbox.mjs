@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire, registerHooks } from 'node:module';
 import { createServer } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +24,7 @@ registerHooks({ resolve(specifier, context, next) {
     throw error;
   }
 } });
-const { ARENA, BOSS, PLAYERS, BOSS_SPAWN, N_PARTS, PHASE_FIGHTING, SLOT_MS, ZONE_ARENA,
+const { ARENA, BOSS, PLAYERS, BOSS_SPAWN, N_PARTS, PHASE_FIGHTING, PHASE_LOBBY, PHASE_MUSTERING, SLOT_MS, ZONE_ARENA, ZONE_OSSUARY,
   claimSeat, createRpc, confirmSignature, decodePlayers, decodeBoss, sendInstructions, u64le } = await import('@heartrot/client');
 const { identityFromGuest } = await import('../worker/src/auth.ts');
 const require = createRequire(process.env.PW_HOME ? resolve(process.env.PW_HOME, 'package.json') : import.meta.url);
@@ -61,10 +62,12 @@ function header(layout, bump) {
   return bytes;
 }
 
-export async function startSandbox({ partHp = 400, coreHp = 700 } = {}) {
+export async function startSandbox({ partHp = 400, coreHp = 700, expedition = false, binaryPath = binary } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'heartrot-browser-svm-'));
   let processHandle;
+  let router;
   async function close() {
+    if (router) await new Promise(resolve => router.close(resolve));
     if (processHandle?.pid && processHandle.exitCode == null && processHandle.signalCode == null) {
       const exited = new Promise((ok) => processHandle.once('exit', ok));
       processHandle.kill('SIGTERM');
@@ -100,9 +103,9 @@ export async function startSandbox({ partHp = 400, coreHp = 700 } = {}) {
       if (startError) throw startError;
       return (await rpc('getIdentity').catch(() => null))?.identity;
     }, 'offline validator');
-    const sha256 = createHash('sha256').update(await readFile(binary)).digest('hex');
+    const sha256 = createHash('sha256').update(await readFile(binaryPath)).digest('hex');
     // Suppress CLI key-recovery output even on failure. Both keypairs belong to this run.
-    await exec('solana', ['program', 'deploy', binary, '--url', endpoint, '--keypair', payerPath,
+    await exec('solana', ['program', 'deploy', binaryPath, '--url', endpoint, '--keypair', payerPath,
       '--program-id', programPath, '--use-rpc']).catch(({ code }) => { throw new Error('Local SBF deploy failed, exit ' + code); });
 
     const addresses = getAddressEncoder();
@@ -125,13 +128,13 @@ export async function startSandbox({ partHp = 400, coreHp = 700 } = {}) {
     }
     const a = header(ARENA, arenaBump);
     const o = ARENA.offsets;
-    a[o.phase] = PHASE_FIGHTING;
-    a[o.raid_size] = 2;
-    a[o.raid_combat_version] = 1;
+    a[o.phase] = expedition ? PHASE_LOBBY : PHASE_FIGHTING;
+    a[o.raid_size] = expedition ? 0 : 2;
+    a[o.raid_combat_version] = expedition ? 2 : 1;
     a.writeBigUInt64LE(arenaId, o.arena_id);
     a.writeUInt16LE(1, o.incarnation);
     a.writeUInt32LE(100, o.tick);
-    a.writeUInt32LE(3600, o.enrage_at_tick);
+    a.writeUInt32LE(expedition ? 0 : 3600, o.enrage_at_tick);
     a.set(addresses.encode(signer.address), o.crank_authority);
     a.set(addresses.encode(identity), o.validator_identity);
     const b = header(BOSS, bossBump);
@@ -148,6 +151,23 @@ export async function startSandbox({ partHp = 400, coreHp = 700 } = {}) {
     }
     await Promise.all([write(arena, a), write(boss, b), write(players, header(PLAYERS, playerBump))]);
 
+    let routerEndpoint;
+    if (expedition) {
+      // Surfpool supplies the real SVM accounts. This endpoint supplies only the
+      // MagicBlock routing record needed for the production Worker reconnect check.
+      router = createHttpServer(async (req, res) => {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const { id, method, params } = JSON.parse(Buffer.concat(chunks));
+        assert.equal(method, 'getDelegationStatus');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id, result: {
+          isDelegated: params[0] === arena, fqdn: endpoint, delegationRecord: { authority: identity, owner: programId },
+        } }));
+      });
+      await new Promise(ok => router.listen(0, '127.0.0.1', ok));
+      routerEndpoint = 'http://127.0.0.1:' + router.address().port;
+    }
     const kitRpc = createRpc(endpoint);
     const errors = [];
     const sessions = [];
@@ -167,17 +187,43 @@ export async function startSandbox({ partHp = 400, coreHp = 700 } = {}) {
             const request = route.request().postDataJSON();
             const identityBytes = await identityFromGuest(request.guest);
             assert.equal(request.guest.pubkey, request.sessionPubkey);
-            const seat = sessions.length;
             const session = request.sessionPubkey;
+            const returning = sessions.indexOf(session);
+            if (expedition && returning >= 0) {
+              assert(request.resume, 'rejoining client omitted its arena and incarnation');
+              const { resumeSeat } = await import('../worker/src/routes.ts');
+              const ctx = { env: { ROUTER_ENDPOINT: routerEndpoint }, programId, validatorIdentity: identity };
+              const wrongIdentity = Uint8Array.from(identityBytes);
+              wrongIdentity[0] ^= 1;
+              assert.equal(await resumeSeat(ctx, request.resume, wrongIdentity, session), null);
+              assert.equal(await resumeSeat(ctx, { ...request.resume, incarnation: request.resume.incarnation + 1 }, identityBytes, session), null);
+              const response = await resumeSeat(ctx, request.resume, identityBytes, session);
+              assert(response, 'Worker did not recognize the signed returning seat');
+              const resumed = await response.json();
+              return await route.fulfill({ json: { ...resumed, routerEndpoint: socket.replace(/^ws/, 'http') } });
+            }
+            const seat = returning >= 0 ? returning : sessions.length;
             await rpc('requestAirdrop', [session, 200_000_000]);
             const ix = claimSeat({ programId, arena, players, treasury: signer.address, seat, skinId: request.skinId,
               class: request.classId, sessionPubkey: session, identity: identityBytes });
             const signature = await sendInstructions(kitRpc, signer, [ix]);
             await confirmSignature(kitRpc, signature);
-            sessions.push(session);
+            if (returning < 0) sessions.push(session);
             return await route.fulfill({ json: { seat, arenaId: String(arenaId), incarnation: 1, arenaPda: arena,
               bossPda: boss, playersPda: players, programId, erEndpoint: endpoint, routerEndpoint: socket.replace(/^ws/, 'http'),
               validatorIdentity: identity, tickMs: 120 } });
+          }
+          if (expedition && path === '/api/match/start') {
+            const roster = decodePlayers(await read(players));
+            assert(roster.slots.some(s => s.zone === ZONE_OSSUARY), 'muster requested before entry');
+            // The offline validator has no Hydra scheduler. Seed only its arming writes.
+            await edit(arena, bytes => {
+              if (bytes[o.phase] === PHASE_LOBBY) {
+                bytes[o.phase] = PHASE_MUSTERING;
+                bytes.writeUInt32LE(bytes.readUInt32LE(o.tick) + 900, o.enrage_at_tick);
+              }
+            });
+            return await route.fulfill({ json: { phase: 'mustering' } });
           }
           // Surfpool does not run a MagicBlock settlement worker. Leave the match pending.
           if (path === '/api/match/settle') return await route.fulfill({ json: { committed: false, retryAfterMs: 2000 } });
@@ -215,7 +261,8 @@ export async function startSandbox({ partHp = 400, coreHp = 700 } = {}) {
       }));
       return accepted.flat();
     }
-    return { programId, sha256, connect, slot, bossState, advanceTicks, transactions, sessions, errors, close };
+    return { programId, sha256, connect, slot, bossState, advanceTicks, transactions, sessions, errors, close,
+      fixture: { read, edit, rpc, kitRpc, signer, arena, players, boss } };
   } catch (error) {
     await close();
     throw error;

@@ -31,6 +31,7 @@ import {
   OUTCOME_WIN,
   PHASE_FIGHTING,
   PHASE_LOBBY,
+  PHASE_MUSTERING,
   PHASE_ROLLING,
   PHASE_SETTLED,
   PHASE_SETTLING,
@@ -54,6 +55,7 @@ import {
   leaderboardPda,
   leaveSeat,
   ZONE_ARENA,
+  ZONE_OSSUARY,
   type PlayersAccount,
   matchPdas,
   raiderTag,
@@ -925,7 +927,7 @@ function sweepIdleSeats(
               slot.occupied &&
               slot.seat !== args.keep &&
               // Idle anywhere outside the pit: the waiting area, or the room behind its door.
-              slot.zone !== ZONE_ARENA &&
+              slot.zone !== ZONE_ARENA && slot.zone !== ZONE_OSSUARY &&
               idleSlots(slot) >= IDLE_SLOTS,
           )
           .slice(0, IDLE_SWEEP_MAX);
@@ -1003,6 +1005,37 @@ function prewarmNext(c: Ctx, ctx: RouteContext, after: bigint): void {
   );
 }
 
+function sessionBundle(c: Pick<Ctx, 'env' | 'programId' | 'validatorIdentity'>, pdas: MatchPdas, arenaId: bigint,
+  incarnation: number, seat: number, erFqdn: string): Response {
+  return json({ seat, arenaId: arenaId.toString(), incarnation, arenaPda: pdas.arena, bossPda: pdas.boss,
+    playersPda: pdas.players, programId: c.programId, erEndpoint: erFqdn, routerEndpoint: c.env.ROUTER_ENDPOINT,
+    validatorIdentity: c.validatorIdentity, tickMs: TICK_MS });
+}
+
+/** Read-only reconnect for a held seat after the lobby's public join window closes. */
+export async function resumeSeat(
+  c: Pick<Ctx, 'env' | 'programId' | 'validatorIdentity'>, hint: unknown,
+  identity: Uint8Array, session: Address,
+): Promise<Response | null> {
+  if (!hint || typeof hint !== 'object') return null;
+  const { arenaId: id, incarnation } = hint as Record<string, unknown>;
+  if (typeof id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(id) || BigInt(id) > 0xffff_ffff_ffff_ffffn
+      || typeof incarnation !== 'number' || !Number.isInteger(incarnation) || incarnation < 0 || incarnation > 65535) return null;
+  const arenaId = BigInt(id);
+  const pdas = await matchPdas(c.programId, arenaId);
+  const status = await getDelegationStatus(pdas.arena, c.env.ROUTER_ENDPOINT);
+  if (!status.isDelegated || !status.fqdn || status.delegationRecord?.authority !== c.validatorIdentity) return null;
+  const er = createRpc(status.fqdn);
+  const { value: [room, players] } = await er.getMultipleAccounts([pdas.arena, pdas.players], { encoding: 'base64' }).send();
+  if (room?.owner !== c.programId || players?.owner !== c.programId) return null;
+  const state = decodeArena(bytesOf(room.data[0]));
+  if (state.incarnation !== incarnation || ![PHASE_LOBBY, PHASE_MUSTERING, PHASE_FIGHTING].includes(state.phase)) return null;
+  const key = getAddressEncoder().encode(session);
+  const mine = decodePlayers(bytesOf(players.data[0])).slots.find(s => s.occupied
+    && s.identity.every((byte, i) => byte === identity[i]) && s.sessionPubkey.every((byte, i) => byte === key[i]));
+  return mine ? sessionBundle(c, pdas, arenaId, incarnation, mine.seat, status.fqdn) : null;
+}
+
 export async function sessionInit(env: Env, body: unknown, ctx: RouteContext): Promise<Response> {
   const sessionPubkey = field(body, 'sessionPubkey');
   if (!isAddress(sessionPubkey)) throw new BadRequest('sessionPubkey is not a valid address');
@@ -1030,6 +1063,11 @@ export async function sessionInit(env: Env, body: unknown, ctx: RouteContext): P
   const identity = await resolveIdentity(body, env);
 
   const c = await context(env);
+  const hint = (body as Record<string, unknown>).resume;
+  if (hint) {
+    const resumed = await preClaim(() => resumeSeat(c, hint, identity, sessionPubkey));
+    if (resumed) return resumed;
+  }
   // Two base-layer reads of unrelated accounts — the treasury's balance and the
   // leaderboard the scan starts from — with no ordering between them. Serially they cost
   // two hops of ~150 ms each from this ISP; the gauge is not needed until the gate below,
@@ -1135,19 +1173,7 @@ export async function sessionInit(env: Env, body: unknown, ctx: RouteContext): P
     );
     if (!claimed) throw new Error('seat not on the roster after a confirmed claim');
 
-    return json({
-      seat: claimed.seat,
-      arenaId: arenaId.toString(),
-      incarnation: arena.incarnation,
-      arenaPda: pdas.arena,
-      bossPda: pdas.boss,
-      playersPda: pdas.players,
-      programId: c.programId,
-      erEndpoint: erFqdn,
-      routerEndpoint: env.ROUTER_ENDPOINT,
-      validatorIdentity: c.validatorIdentity,
-      tickMs: TICK_MS,
-    });
+    return sessionBundle(c, pdas, arenaId, arena.incarnation, claimed.seat, erFqdn);
   }
 
   return json({ error: 'seat_contended' }, 409);
@@ -1230,10 +1256,7 @@ export async function matchStart(env: Env, body: unknown, ctx: RouteContext): Pr
     arenaId: arenaId.toString(),
     crankTaskId: arena.crankTaskId.toString(),
     phase: 'mustering',
-    // Both, and both honestly. `enrage_at_tick` is now stamped at the MUSTERING → FIGHTING
-    // flip rather than at creation, so it is 0 here for every caller; `fight_at_tick` is
-    // the deadline the countdown is drawn from, and without it the client would have to
-    // wait for the next notification to know the window had opened at all.
+    // V2 returns the floor timeout until the first north exit sets a boss deadline.
     enrageAtTick: arena.enrageAtTick,
     fightAtTick: arena.fightAtTick,
     incarnation: arena.incarnation,
@@ -1631,7 +1654,7 @@ export async function matchSettle(env: Env, body: unknown): Promise<Response> {
   } else if (state.phase !== PHASE_SETTLED) {
     const er = createRpc(erFqdn);
 
-    if (state.phase === PHASE_FIGHTING) {
+    if (state.phase === PHASE_FIGHTING || state.phase === PHASE_MUSTERING) {
       // The chain still thinks this match is live, so the only legitimate reason to be
       // here is a dead crank, and `tick` advancing is the entire liveness signal that
       // exists. Watch it for the full `STALL_PROOF_MS`: a settle that races a crank that

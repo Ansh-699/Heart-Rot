@@ -47,3 +47,4 @@ export * from './tag';
 export * from './hitboxes';
 export * from './aim';
 export * from './body';
+export * from './ossuary';

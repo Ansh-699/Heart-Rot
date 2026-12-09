@@ -85,6 +85,7 @@ import {
 
 import heartShutter from '../../../assets/sprites/heart-shutter.webp';
 import './boss-motion.css';
+import { BossEquipment, GateReveal, entranceTick } from './BossEncounter';
 import { ASH_DY, ATLAS_H, ATLAS_SCALE, ATLAS_W, BOSS_ATLAS, BOSS_PARTS, EYES_PX, type BossPart } from './boss.gen';
 import { ORD_SHATTER, ORD_VENT } from './ordnance.gen';
 import { play, speak, VOICE_NAMES, type VoiceName } from './sfx';
@@ -459,7 +460,7 @@ export function Boss({ arena, boss, slamLane = null, aimingVolley = false, death
     for (const t of deathTimers.current) window.clearTimeout(t);
   }, []);
   /** The last snapshot actually consumed. Every one-shot below is a diff against it. */
-  const prev = useRef<{ parts: number[]; phase: number; vent: number; fury: boolean; core: number } | null>(null);
+  const prev = useRef<{ parts: number[]; phase: number; tick: number; vent: number; fury: boolean; core: number } | null>(null);
   /** The vent's ring strip, played on every core hit. */
   const ventRing = useRef<SVGUseElement | null>(null);
   /** The shatter strip, played once on the kill. */
@@ -588,7 +589,7 @@ export function Boss({ arena, boss, slamLane = null, aimingVolley = false, death
   }, [fighting]);
 
   useEffect(() => {
-    const now = { parts: boss.parts.slice(0, N_PARTS), phase: arena.phase, vent: boss.ventOpen, fury: furious, core: boss.coreHp };
+    const now = { parts: boss.parts.slice(0, N_PARTS), phase: arena.phase, tick: arena.tick, vent: boss.ventOpen, fury: furious, core: boss.coreHp };
     const was = prev.current;
     prev.current = now;
     // The core took one: the vent rings in its own cyan. `tools/gen_ordnance.py`'s
@@ -724,7 +725,10 @@ export function Boss({ arena, boss, slamLane = null, aimingVolley = false, death
     // the one edge every raider sees at the same time — and on the tick the fight ends
     // with its core gone. A wipe or an enrage ends the fight through the same phase
     // change; the death line is only for the raid that actually killed it.
-    if (was.phase === PHASE_MUSTERING && now.phase === PHASE_FIGHTING) speak(VOICE.wakes, true);
+    if (was.phase === PHASE_MUSTERING && now.phase === PHASE_FIGHTING
+        && ((arena.raidCombatVersion ?? 0) < 2 || (now.tick - was.tick <= 3 && document.visibilityState === 'visible'))) {
+      speak(VOICE.wakes, true);
+    }
     // `arena.outcome`, not `boss.coreHp`: the kill lands as two notifications, and when
     // the arena's arrives first the boss in hand still has the core it had a tick ago.
     // The outcome byte is written with the phase, in the same payload as the edge.
@@ -775,6 +779,13 @@ export function Boss({ arena, boss, slamLane = null, aimingVolley = false, death
   // A chain fact, read and never timed client-side. `enrageAtTick` is 0 until the fight
   // actually begins, so the zero test is what stops an enrage read during the muster.
   const enraged = arena.enrageAtTick !== 0 && arena.tick >= arena.enrageAtTick;
+  const entrance = entranceTick(arena);
+  const softMotion = reduced();
+  const intro = entrance !== null;
+  const pose = intro && softMotion ? (entrance < 10 ? 0 : entrance < 20 ? 14 : 26) : entrance ?? 30;
+  const emerge = Math.max(0, Math.min(1, (pose - 4) / 18));
+  const plant = pose >= 21 && pose < 29 ? Math.sin((pose - 21) * Math.PI / 8) : 0;
+  const reach = Math.sin(Math.max(0, Math.min(1, (pose - 4) / 19)) * Math.PI);
   const windingUp = slamLane === null ? undefined : slamJoint(slamLane);
 
   return (
@@ -804,11 +815,18 @@ export function Boss({ arena, boss, slamLane = null, aimingVolley = false, death
           </radialGradient>
         ))}
       </defs>
+      <g className="hr-boss-arrival" data-entrance={intro ? pose : undefined} style={intro ? {
+        '--reach': (reach * 11) + 'deg',
+        '--reach-y': (-reach * 6 + plant * 3) + 'px',
+        opacity: .22 + .78 * emerge,
+        transform: 'translateY(' + (-26 * (1 - emerge) + 3 * plant) + 'px) scale(' + (.94 + .06 * emerge) + ', ' + (.95 + .05 * emerge - .025 * plant) + ')',
+      } as React.CSSProperties : undefined}>
       <g className="hr-boss-breathe">
         <g ref={shellRef} className="hr-boss-shell" style={slain ? { filter: CHARRED } : undefined}>
           <ellipse className="hr-boss-aura" cx={AURA.cx} cy={AURA.cy} rx={AURA.rx} ry={AURA.ry} fill="url(#hr-aura-grad)" />
           {art}
           {CORE_SHUTTER}
+          {!slain && <BossEquipment arena={arena} reduced={softMotion} />}
           {/* The vent ring, at exactly the circle the chain raycasts. A literal here would
               make the drawn vent and the hit vent two different circles. Its two states
               live in the CSS above, never in attributes here; `--core-r` is published
@@ -829,6 +847,8 @@ export function Boss({ arena, boss, slamLane = null, aimingVolley = false, death
           </svg>
         </g>
       </g>
+      </g>
+      {intro && <GateReveal tick={pose}/>}
       {/* Beside the breathe group, not inside it: the corpse's charring filter never
           touches it, and it does not breathe with the body it left. */}
       {smoke}

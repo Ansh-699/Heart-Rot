@@ -6,7 +6,7 @@ export type RaidIntent = RaidAction;
 export function raidLoadout(state: State) {
   const { arena, boss } = state;
   const seat = mySeatSlot(state);
-  if (!arena || !boss || arena.raidCombatVersion !== 1 || arena.phase !== PHASE_FIGHTING ||
+  if (!arena || !boss || (arena.raidCombatVersion ?? 0) < 1 || arena.phase !== PHASE_FIGHTING ||
       !seat?.occupied || seat.zone !== ZONE_ARENA) return null;
   return raidCombat(seat, arena, boss);
 }

@@ -39,6 +39,8 @@ import {
   TICK_MS,
   ZONE_ARENA,
   ZONE_LOBBY,
+  ZONE_OSSUARY,
+  ossuaryStandable,
   isDaisTile,
   isWall,
   mayMoveTo,
@@ -113,11 +115,12 @@ function clamp(v: number, lo: number, hi: number): number {
  * rim moved locally, got `BlockedByWall` back and rubber-banded — this file's own
  * signature failure mode, misread as lag.
  */
-function stepFrom(x: number, y: number, dir: number, zone: number): Point | null {
+function stepFrom(x: number, y: number, dir: number, zone: number, broken: number): Point | null {
   const step = MOVE_STEP[dir];
   if (step === undefined) throw new RangeError(`predict: dir ${dir} is not 0..7`);
   const nx = clamp(x + step[0], 0, MAP_MAX_XY);
   const ny = clamp(y + step[1], 0, MAP_MAX_XY);
+  if (zone === ZONE_OSSUARY) return ossuaryStandable(nx, ny, broken) ? { x: nx, y: ny } : null;
   if (isWall(nx, ny) || !mayMoveTo(zone, y, ny) || !mayStandStep(zone, x, y, nx, ny)) return null;
   return { x: nx, y: ny };
 }
@@ -216,7 +219,7 @@ function isAcked(lastSeq: number, seq: number): boolean {
   return ((lastSeq - seq) & SEQ_MASK) < 0x8000;
 }
 
-export function createPredictor(): Predictor {
+export function createPredictor(ossuaryLocks: () => number = () => 0): Predictor {
   const self: PredictedSelf = { x: 0, y: 0, facing: 0 };
   const pending: PendingInput[] = [];
   let seq = 0;
@@ -238,7 +241,7 @@ export function createPredictor(): Predictor {
       // rejects them outright.
       if (authoritative === null || authoritative.hp === 0) return null;
 
-      const next = stepFrom(self.x, self.y, dir, authoritative.zone);
+      const next = stepFrom(self.x, self.y, dir, authoritative.zone, ossuaryLocks());
       if (next === null) return null;
 
       seq = (seq + 1) & SEQ_MASK;
@@ -270,7 +273,7 @@ export function createPredictor(): Predictor {
       self.y = slot.y;
       self.facing = slot.facing;
       for (const input of pending) {
-        const next = stepFrom(self.x, self.y, input.dir, slot.zone);
+        const next = stepFrom(self.x, self.y, input.dir, slot.zone, ossuaryLocks());
         if (next === null) continue;
         self.x = next.x;
         self.y = next.y;

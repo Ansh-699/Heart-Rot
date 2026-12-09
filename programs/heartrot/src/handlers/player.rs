@@ -391,7 +391,7 @@ fn may_stand_step(zone: u8, (x, y): (i16, i16), (nx, ny): (i16, i16)) -> bool {
 /// walked. Read here and written in [`enter_gate`] off this one predicate, so "first
 /// raider" cannot mean one thing to the refusal and another to the write.
 fn locked_tier(arena: &Arena) -> Option<u8> {
-    if arena.raid_size == 0 && arena.alive_count == 0 {
+    if arena.raid_size == 0 && arena.alive_count == 0 && (arena.raid_combat_version < 2 || arena.phase == state::PHASE_LOBBY) {
         None
     } else {
         Some(arena.difficulty)
@@ -461,6 +461,15 @@ fn next_step(slot: &PlayerSlot, dx: i16, dy: i16) -> Option<(i16, i16)> {
     let ny = slot.y.saturating_add(dy).clamp(0, MAP_MAX_XY);
     (!is_wall(nx, ny) && may_move_to(slot.zone, slot.y, ny)
         && may_stand_step(slot.zone, (slot.x, slot.y), (nx, ny))).then_some((nx, ny))
+}
+
+/// Pull a hooked raider along the same legal steps as ordinary movement.
+pub(super) fn pull_north(slot: &mut PlayerSlot) {
+    for _ in 0..3 {
+        let Some((x, y)) = next_step(slot, 0, -crate::map::TILE) else { break };
+        slot.x = x;
+        slot.y = y;
+    }
 }
 
 /// A dodge uses ordinary collision for each tile and restarts the weapon hold clock.
@@ -821,11 +830,11 @@ pub fn move_player(
     // the whole lobby is subscribed to.
     validate_pair(program_id, arena_ai, players_ai, authority_ai, false)?;
 
-    let now = {
+    let (now, broken) = {
         let arena_data = arena_ai.try_borrow()?;
         let arena = state::load::<Arena>(&arena_data)?;
         assert_playable(arena.phase)?;
-        move_clock(arena)?
+        (move_clock(arena)?, crate::ossuary::locks(arena))
     };
 
     let mut players_data = players_ai.try_borrow_mut()?;
@@ -854,7 +863,13 @@ pub fn move_player(
     // Walls are the real dungeon out of `crate::map`, not a border ring: a corridor
     // mouth or a pillar rejects the step here exactly as the client's copy of the same
     // generated grid predicted it would.
-    let (nx, ny) = next_step(slot, dx, dy).ok_or(HeartrotError::BlockedByWall)?;
+    let (nx, ny) = if slot.zone == state::ZONE_OSSUARY {
+        let nx = slot.x.saturating_add(dx);
+        let ny = slot.y.saturating_add(dy);
+        crate::ossuary::standable(nx, ny, broken).then_some((nx, ny))
+    } else {
+        next_step(slot, dx, dy)
+    }.ok_or(HeartrotError::BlockedByWall)?;
     commit_move(slot, dir | credit, (nx, ny), seq, now);
     Ok(())
 }
@@ -944,7 +959,7 @@ pub fn leave_seat(program_id: &Address, accounts: &mut [AccountView], data: &[u8
 /// already dropped (`hp == 0`, dead for the raid) is not subtracted twice; mid-fight the
 /// recount lands within one tick either way, so this only has to agree with it.
 fn release_seat(arena: &mut Arena, slot: &mut PlayerSlot, seat: u8) {
-    if slot.zone == ZONE_ARENA && slot.hp != 0 {
+    if slot.hp != 0 && (slot.zone == ZONE_ARENA || (slot.zone == state::ZONE_OSSUARY && arena.phase != state::PHASE_FIGHTING)) {
         arena.alive_count = arena.alive_count.saturating_sub(1);
     }
     *slot = PlayerSlot::zeroed();
@@ -994,6 +1009,31 @@ pub fn enter_gate(
         .ok_or(HeartrotError::SeatOutOfRange)?;
     assert_session_authority(slot, authority_ai)?;
 
+    cross_gate(arena, slot, seat)
+}
+
+fn cross_gate(arena: &mut Arena, slot: &mut PlayerSlot, seat: usize) -> ProgramResult {
+    if slot.zone == state::ZONE_OSSUARY {
+        if slot.hp == 0 {
+            return Err(HeartrotError::PlayerDead.into());
+        }
+        if arena.raid_combat_version < 2 || arena.phase == state::PHASE_LOBBY
+            || crate::ossuary::locks(arena) != 3 || !crate::ossuary::at_exit(slot.x, slot.y) {
+            return Err(HeartrotError::NotOnGate.into());
+        }
+        if crate::ossuary::exploring(arena) {
+            arena.fight_at_tick = arena.tick.saturating_add(crate::ossuary::REVEAL_TICKS);
+            arena.enrage_at_tick = 0;
+        }
+        (slot.x, slot.y) = crate::handlers::tick::entrance_for(seat);
+        slot.zone = ZONE_ARENA;
+        if arena.phase == state::PHASE_FIGHTING {
+            arena.alive_count = arena.alive_count.saturating_add(1).min(MAX_SEATS as u8);
+        }
+        slot.last_shot_tick = 0;
+        slot.facing = 0;
+        return Ok(());
+    }
     let locked = locked_tier(arena);
     let tier = gate_refusal(slot, locked)?;
     // The first raider through picks the boss for everyone: `difficulty` is written here
@@ -1002,6 +1042,11 @@ pub fn enter_gate(
     // in `ZONE_ARENA` under an arena still reading EASY would be the raid tuned wrong for
     // exactly the tick the crank sizes the core in.
     if locked.is_none() {
+        // An existing lobby can adopt the new floor on its first valid crossing.
+        // A party already gathering in the pit must finish under its original rules.
+        if arena.phase == state::PHASE_LOBBY && arena.raid_size == 0 && arena.alive_count == 0 {
+            arena.raid_combat_version = arena.raid_combat_version.max(crate::gear::VERSION);
+        }
         arena.difficulty = tier;
     }
 
@@ -1009,8 +1054,13 @@ pub fn enter_gate(
     // teleport bug the first time anyone died. It is also inside the arena box by
     // construction — every `E` mark is a `P` tile — so the flip below cannot strand the
     // seat outside the only y range `move_player` will accept.
-    let (x, y) = crate::handlers::tick::entrance_for(seat);
-    slot.zone = ZONE_ARENA;
+    let (x, y) = if arena.raid_combat_version >= 2 {
+        slot.zone = state::ZONE_OSSUARY;
+        (512 + ((seat as i16 % 5) - 2) * 16, 544 + (seat as i16 / 5) * 8)
+    } else {
+        slot.zone = ZONE_ARENA;
+        crate::handlers::tick::entrance_for(seat)
+    };
     slot.x = x;
     slot.y = y;
     // A bare octant, like every `facing` write outside `shoot`: it also clears the
@@ -1029,7 +1079,9 @@ pub fn enter_gate(
 
     // Cap rather than wrap: `alive_count` drives `bullets_per_volley = 3 + alive_count`,
     // and a wrapped count would fill the pool on the next volley.
-    arena.alive_count = arena.alive_count.saturating_add(1).min(MAX_SEATS as u8);
+    if slot.zone != state::ZONE_OSSUARY || arena.phase != state::PHASE_FIGHTING {
+        arena.alive_count = arena.alive_count.saturating_add(1).min(MAX_SEATS as u8);
+    }
     Ok(())
 }
 
@@ -1120,6 +1172,72 @@ mod tests {
         CHARGED_SHOT_BIT, CLASS_MASK, N_TIERS, PHASE_ROLLED, PHASE_ROLLING, PHASE_SETTLED,
         PHASE_SETTLING, TIER_EASY, TIER_HARD, TIER_MEDIUM,
     };
+
+    #[test]
+    fn the_party_opens_one_floor_and_one_boss_countdown() {
+        let mut arena = Arena::zeroed();
+        arena.raid_combat_version = 2;
+        let mut lead = PlayerSlot::zeroed();
+        lead.hp_max = 150;
+        (lead.x, lead.y) = (GATES[2].min_x, GATES[2].min_y);
+        let mut ally = lead;
+        cross_gate(&mut arena, &mut lead, 0).unwrap();
+        cross_gate(&mut arena, &mut ally, 1).unwrap();
+        assert_eq!((lead.zone, ally.zone), (state::ZONE_OSSUARY, state::ZONE_OSSUARY));
+        assert_eq!((arena.difficulty, arena.alive_count), (TIER_HARD, 2));
+        arena.try_set_phase(state::PHASE_MUSTERING).unwrap();
+        arena.tick = 300;
+        assert!(!arena.begin_fight());
+        (lead.x, lead.y) = (512, 208);
+        assert!(cross_gate(&mut arena, &mut lead, 0).is_err());
+        crate::ossuary::shoot_lock(&mut arena, 92, 448, 0, -127);
+        assert!(cross_gate(&mut arena, &mut lead, 0).is_err());
+        crate::ossuary::shoot_lock(&mut arena, 930, 448, 0, -127);
+        assert!(cross_gate(&mut arena, &mut ally, 1).is_err());
+        lead.hp = 92;
+        lead.last_shot_tick = 400_123;
+        cross_gate(&mut arena, &mut lead, 0).unwrap();
+        assert_eq!((lead.zone, lead.hp, lead.last_shot_tick), (ZONE_ARENA, 92, 0));
+        assert_eq!(arena.fight_at_tick, 330);
+        arena.tick += 15;
+        (ally.x, ally.y) = (512, 208);
+        cross_gate(&mut arena, &mut ally, 1).unwrap();
+        assert_eq!((arena.fight_at_tick, arena.alive_count), (330, 2));
+        assert!(!arena.begin_fight());
+        arena.tick = 330;
+        assert!(arena.begin_fight());
+        assert!(cross_gate(&mut arena, &mut lead, 0).is_err());
+
+
+    }
+
+    #[test]
+    fn legacy_lobbies_adopt_the_floor_only_on_a_valid_unopened_gate() {
+        for version in [0, 1] {
+            for (phase, size, alive, adopt) in [
+                (state::PHASE_LOBBY, 0, 0, true),
+                (state::PHASE_LOBBY, 0, 1, false),
+                (state::PHASE_LOBBY, 1, 0, false),
+                (state::PHASE_MUSTERING, 0, 0, false),
+                (state::PHASE_FIGHTING, 1, 1, false),
+            ] {
+                let mut arena = Arena::zeroed();
+                arena.raid_combat_version = version;
+                arena.phase = phase;
+                arena.raid_size = size;
+                arena.alive_count = alive;
+                arena.difficulty = TIER_MEDIUM;
+                let mut knight = PlayerSlot::zeroed();
+                knight.hp_max = 150;
+                assert!(cross_gate(&mut arena, &mut knight, 1).is_err());
+                assert_eq!(arena.raid_combat_version, version);
+                (knight.x, knight.y) = (GATES[1].min_x, GATES[1].min_y);
+                cross_gate(&mut arena, &mut knight, 1).unwrap();
+                assert_eq!(knight.zone, if adopt { state::ZONE_OSSUARY } else { ZONE_ARENA });
+                assert_eq!(arena.raid_combat_version, if adopt { crate::gear::VERSION } else { version });
+            }
+        }
+    }
 
     /// A step overwrites `facing` whole, so the charged-shot flag `shoot::fire` parks in
     /// bit 3 dies with the arrow it describes — "charging accrues only while standing

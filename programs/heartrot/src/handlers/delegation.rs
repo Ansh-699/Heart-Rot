@@ -385,7 +385,7 @@ fn assert_empty_lobby(arena: &Arena, players: &Players) -> ProgramResult {
     if arena.phase != PHASE_LOBBY {
         return Err(HeartrotError::WrongPhase.into());
     }
-    if arena.seat_occupied != 0
+    if arena.seat_occupied & crate::ossuary::SEATS_MASK != 0
         || players
             .slots
             .iter()

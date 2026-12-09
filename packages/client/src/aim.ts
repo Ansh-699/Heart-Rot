@@ -33,12 +33,23 @@
  */
 
 import { CORE, PART_HITBOXES, type Rect } from './hitboxes';
-import { VENT_OPEN, type BossAccount } from './layout';
+import { VENT_OPEN, type ArenaAccount, type BossAccount } from './layout';
 import { BOSS_SPAWN, MAP_ENTRANCES, MAP_TILE, MAP_TILES, PIT_BOT, isWall } from './map';
 
 // ---------------------------------------------------------------------------
 // The raycast mirror
 // ---------------------------------------------------------------------------
+
+/** Ordered as gear.rs::HITBOXES, in boss-local world coordinates. */
+export const GEAR_HITBOXES: readonly Rect[] = [
+  { x: -168, y: -54, w: 72, h: 50 },
+  { x: 95, y: -65, w: 66, h: 48 },
+];
+export const AIM_HITBOXES = [...PART_HITBOXES, ...GEAR_HITBOXES];
+export function liveGearMask(arena?: ArenaAccount | null): number {
+  if ((arena?.raidCombatVersion ?? 0) < 2) return 0;
+  return Number((arena?.sawHp ?? 0) > 0) | (Number((arena?.harpoonHp ?? 0) > 0) << 1);
+}
 
 const Q = 4096;
 const MAX_RAY_STEPS = MAP_TILES;
@@ -112,6 +123,7 @@ function walk(
   parts: readonly number[],
   bossX: number,
   bossY: number,
+  gearMask: number,
   hit: (part: number | null) => boolean,
 ): Point {
   const u = unitQ12(dx, dy);
@@ -134,6 +146,13 @@ function walk(
     const lx = x - bossX;
     const ly = y - bossY;
 
+    if (gearMask) {
+      for (let i = 0; i < GEAR_HITBOXES.length; i++) {
+        const r = GEAR_HITBOXES[i]!;
+        if ((gearMask & (1 << i)) && lx >= r.x && lx < r.x + r.w && ly >= r.y && ly < r.y + r.h
+            && !hit(PART_HITBOXES.length + i)) return { x, y };
+      }
+    }
     for (let i = 0; i < PART_HITBOXES.length; i++) {
       const r = PART_HITBOXES[i]!;
       if (
@@ -165,10 +184,11 @@ export function raycastShot(
   parts: readonly number[],
   bossX: number,
   bossY: number,
+  gearMask = 0,
 ): RayEnd {
   let struck = false;
   let core = false;
-  const end = walk(fromX, fromY, dx, dy, parts, bossX, bossY, (part) => {
+  const end = walk(fromX, fromY, dx, dy, parts, bossX, bossY, gearMask, (part) => {
     struck = true;
     core = part === null;
     return false;
@@ -199,10 +219,11 @@ export function raycastBeam(
   parts: readonly number[],
   bossX: number,
   bossY: number,
+  gearMask = 0,
 ): Beam {
   const hits: number[] = [];
   let core = false;
-  const end = walk(fromX, fromY, dx, dy, parts, bossX, bossY, (part) => {
+  const end = walk(fromX, fromY, dx, dy, parts, bossX, bossY, gearMask, (part) => {
     if (part === null) core = true;
     else if (!hits.includes(part)) hits.push(part);
     return true;
@@ -260,12 +281,13 @@ export function autoAim(
   x: number,
   y: number,
   boss: Pick<BossAccount, 'x' | 'y' | 'parts' | 'ventOpen'>,
+  gearMask = 0,
 ): readonly [number, number] | null {
   const targets: Target[] = [];
   if (boss.ventOpen === VENT_OPEN) targets.push({ tx: boss.x + CORE.x, ty: boss.y + CORE.y, d: -1 });
-  for (let i = 0; i < PART_HITBOXES.length; i++) {
-    if ((boss.parts[i] ?? 0) === 0) continue;
-    const r = PART_HITBOXES[i]!;
+  for (const [i, r] of AIM_HITBOXES.entries()) {
+    const live = i < PART_HITBOXES.length ? boss.parts[i] : gearMask & (1 << (i - PART_HITBOXES.length));
+    if (!live) continue;
     const left = boss.x + r.x;
     const top = boss.y + r.y;
     const nx = Math.min(Math.max(x, left), left + r.w - 1) - x;
@@ -277,7 +299,7 @@ export function autoAim(
   for (const t of targets) {
     const aim = aimFromVector(t.tx - x, t.ty - y);
     if (aim === null) continue;
-    const end = raycastShot(x, y, aim[0], aim[1], boss.parts, boss.x, boss.y);
+    const end = raycastShot(x, y, aim[0], aim[1], boss.parts, boss.x, boss.y, gearMask);
     if (landingOf(end, boss.ventOpen) === 'hit') return aim;
   }
   return null;
@@ -329,6 +351,22 @@ export function aimSelfCheck(): void {
     return out;
   };
   const shots = sweep(parts);
+
+  // Aim directly up into each gearbox from below the rim. A spent gearbox must
+  // disappear from both ray types on precisely the same HP update.
+  for (const [index, box] of GEAR_HITBOXES.entries()) {
+    const x = bx + box.x + box.w / 2;
+    const available = 1 << index;
+    const stripped = parts.map(() => 0);
+    const shot = raycastShot(x, fromY, 0, -AIM_MAX, stripped, bx, by, available);
+    const beam = raycastBeam(x, fromY, 0, -AIM_MAX, stripped, bx, by, available);
+    ok(shot.struck && !shot.core && shot.y >= by + box.y && shot.y < by + box.y + box.h,
+      'a live gearbox stops a shot inside its registered box');
+    ok(beam.hits.length === 1 && beam.hits[0] === PART_HITBOXES.length + index,
+      'a beam pierces a live gearbox once');
+    ok(!raycastShot(x, fromY, 0, -AIM_MAX, stripped, bx, by).struck,
+      'removing the gearbox opens the same line');
+  }
 
   // 1. A shot at the creature terminates ON the creature. Straight up from a pit stand is
   //    the shot the whole game is: the boss is top-centre and the raid fights from below.

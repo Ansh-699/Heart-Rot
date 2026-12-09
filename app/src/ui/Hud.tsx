@@ -57,6 +57,8 @@ import {
   VENT_PCT_FULL_BY_TIER,
   VENT_PCT_SOLO_BY_TIER,
   ZONE_ARENA,
+  ZONE_OSSUARY,
+  ZONE_LOBBY,
   fightHp,
   isFurious,
   ventPct,
@@ -616,9 +618,10 @@ function Card() {
 
   const furious = phase === PHASE_FIGHTING && boss !== null && isFurious(boss, raidSize, tier);
   const mustering = phase === PHASE_MUSTERING;
+  const floor = mustering && fightAt === 0 && enrageAt > 0;
   const left = enrageAt - tick;
-  const timer = mustering ? clock(fightAt - tick, tickMs) : phase === PHASE_FIGHTING && enrageAt !== 0 ? clock(left, tickMs) : null;
-  const urgent = phase === PHASE_FIGHTING && enrageAt !== 0 && left * tickMs <= 30_000;
+  const timer = floor ? clock(left, tickMs) : mustering ? clock(fightAt - tick, tickMs) : phase === PHASE_FIGHTING && enrageAt !== 0 ? clock(left, tickMs) : null;
+  const urgent = (phase === PHASE_FIGHTING || floor) && enrageAt !== 0 && left * tickMs <= 30_000;
   const dead = slot.hp === 0;
   const pct = slot.hpMax > 0 ? floorPercent(slot.hp, slot.hpMax) : 0;
   const occupied = players?.slots.filter((x) => x.occupied).length ?? 0;
@@ -627,7 +630,7 @@ function Card() {
     <div className={`hud-card${urgent ? ' hud-urgent' : ''}${dead ? ' is-down' : ''}`}>
       <div className="hud-card-head">
         <span className={`hud-state${furious ? ' is-enraged' : mustering ? ' is-muster' : ''}`}>
-          {furious ? 'ENRAGED' : (PHASE_NAMES[phase] ?? `PHASE ${phase}`)}
+          {floor ? 'FLOODED OSSUARY' : furious ? 'ENRAGED' : (PHASE_NAMES[phase] ?? `PHASE ${phase}`)}
         </span>
         {timer !== null && <span className="hud-timer">{timer}</span>}
       </div>
@@ -651,10 +654,10 @@ function Card() {
                 key={i}
                 className="hud-seat"
                 aria-current={i === seat ? 'true' : undefined}
-                aria-label={`seat ${i}${other.zone === ZONE_ARENA ? ', in the pit' : ', in the lobby'}`}
+                aria-label={`seat ${i}${other.zone === ZONE_ARENA ? ', in the pit' : other.zone === ZONE_OSSUARY ? ', in the ossuary' : other.zone === ZONE_LOBBY ? ', in the lobby' : ', in a side room'}`}
                 style={{
                   background: SKIN_COLORS[other.skinId] ?? 'var(--dim)',
-                  opacity: other.zone === ZONE_ARENA ? 1 : 0.45,
+                  opacity: other.zone === slot.zone ? 1 : 0.45,
                 }}
               />
             );
@@ -682,6 +685,8 @@ const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)
  * the fight starts rather than lingering over it.
  */
 function Hint() {
+  const floor = useSelect((s) => mySeatSlot(s)?.zone === ZONE_OSSUARY);
+  const locks = useSelect((s) => s.arena?.ossuaryLocks ?? 0);
   const moved = useSelect((s) => (mySeatSlot(s)?.lastMoveSeq ?? 0) > 0);
   const inPit = useSelect((s) => mySeatSlot(s)?.zone === ZONE_ARENA);
   const mustering = useSelect((s) => s.arena?.phase === PHASE_MUSTERING);
@@ -696,6 +701,7 @@ function Hint() {
     const slot = mySeatSlot(s);
     return slot ? pushWay(slot.zone, slot.x, slot.y) : null;
   });
+  if (floor) return <div className="hud-hint" role="status">{locks === 3 ? 'Bridge down · Cross to the north arch' : <>Shoot the chain locks · <b>{locks === 0 ? 0 : 1}/2</b></>}</div>;
   if (inPit) {
     if (!mustering) return null;
     return (
@@ -1012,10 +1018,10 @@ function Verdict() {
 function Fallen() {
   const store = useStore();
   const slot = useSelect(mySeatSlot);
-  const fighting = useSelect((s) => s.arena?.phase === PHASE_FIGHTING);
+  const active = useSelect((s) => s.arena?.phase === PHASE_FIGHTING || s.arena?.phase === PHASE_MUSTERING);
   const players = useSelect((s) => s.players);
   const seat = useSelect((s) => s.match?.seat ?? -1);
-  const down = slot !== null && slot.hp === 0 && slot.zone === ZONE_ARENA && fighting;
+  const down = slot !== null && slot.hp === 0 && (slot.zone === ZONE_ARENA || slot.zone === ZONE_OSSUARY) && active;
   // "Watch the raid" is local and lasts one death: a new seat, or hp back above zero,
   // starts over.
   const [watching, setWatching] = useState(false);
@@ -1026,7 +1032,7 @@ function Fallen() {
   return (
     <div className="hud hud-ml verdict verdict-ember" role="status">
       <span className="verdict-label">YOU FELL</span>
-      <span className="fine">Heartrot got you. No respawn — what you dealt still counts at the verdict.</span>
+      <span className="fine">Your raid damage still counts. You can watch the party or return to the lobby.</span>
       <span className="verdict-line">
         {stand.damage.toLocaleString('en-US')} damage · {stand.share}%
       </span>

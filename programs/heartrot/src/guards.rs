@@ -286,23 +286,11 @@ pub fn assert_session_authority(
 // Raid readiness
 // ---------------------------------------------------------------------------
 
-/// Reject a muster armed over an empty pit.
-///
-/// `begin_muster` (tag 3) reads no `Players` account today, so a raid can be armed with
-/// nobody through the gate: `spawn_volley` finds `best_seat == NO_TARGET`, no volley ever
-/// spawns, and the crank burns the whole enrage window on an empty room before recording
-/// `OUTCOME_ENRAGE`. This is the check that makes that state unrepresentable, and it is
-/// the reason tag 3 gains a `Players` account.
-///
-/// `zone` alone is the whole test, and it is sufficient rather than lazy: a zeroed slot is
-/// `ZONE_LOBBY`, and the only writer of `ZONE_ARENA` is `enter_gate`, which already passed
-/// [`assert_session_authority`] and a gate-tile check. So a seat in the arena is by
-/// construction a claimed seat that walked there. Checking `hp` as well would be wrong,
-/// not merely redundant — a raider who died to the previous incarnation's last volley is
-/// still a raider, and a muster is not a fight.
+/// Both raid zones can only be entered through a session-signed gate. A lobby
+/// or side-room occupant cannot arm the scheduler, including in a legacy raid.
 #[inline(always)]
 pub fn assert_any_raider(players: &Players) -> Result<(), ProgramError> {
-    if players.slots.iter().any(|slot| slot.zone == ZONE_ARENA) {
+    if players.slots.iter().any(|slot| matches!(slot.zone, ZONE_ARENA | crate::state::ZONE_OSSUARY)) {
         Ok(())
     } else {
         Err(HeartrotError::NoRaiders.into())

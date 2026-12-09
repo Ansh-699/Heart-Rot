@@ -60,6 +60,7 @@ pub const HYDRA_TASK_ID: i64 = -1;
 /// The routed devnet ERs produce 10 ms slots. Hydra schedules in slots.
 const TICK_INTERVAL_SLOTS: u64 = crate::state::TICK_MS.div_ceil(crate::state::SLOT_MS) as u64;
 const TICK_ITERATIONS: u64 = (MUSTER_TICKS as u64 + ENRAGE_TICKS as u64) * 5 / 4;
+const _: () = assert!(TICK_ITERATIONS >= (crate::ossuary::FLOOR_TICKS + crate::ossuary::REVEAL_TICKS + ENRAGE_TICKS + ROLL_TIMEOUT_TICKS) as u64);
 const _: () = assert!(TICK_ITERATIONS >= (MUSTER_TICKS + ENRAGE_TICKS + ROLL_TIMEOUT_TICKS) as u64);
 const TICK_META_COUNT: usize = 4;
 const TICK_DATA_LEN: usize = 1;
@@ -134,7 +135,12 @@ pub fn begin_muster(program_id: &Address, accounts: &mut [AccountView]) -> Progr
             return Err(HeartrotError::NotArenaAuthority.into());
         }
         state.try_set_phase(PHASE_MUSTERING)?;
-        state.fight_at_tick = state.tick.saturating_add(MUSTER_TICKS);
+        if state.raid_combat_version >= 2 {
+            state.fight_at_tick = 0;
+            state.enrage_at_tick = state.tick.saturating_add(crate::ossuary::FLOOR_TICKS);
+        } else {
+            state.fight_at_tick = state.tick.saturating_add(MUSTER_TICKS);
+        }
         state.crank_task_id = HYDRA_TASK_ID;
     }
 

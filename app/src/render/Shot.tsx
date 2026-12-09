@@ -70,10 +70,12 @@ import {
   CLASS_PERIOD_MS,
   CORE,
   MAX_SEATS,
-  PART_HITBOXES,
   VENT_OPEN,
   ZONE_ARENA,
   ZONE_LOBBY,
+  ZONE_OSSUARY,
+  ossuaryLockInRay,
+  OSSUARY_LOCK_RANGE,
   ZONE_RANGE,
   sideRoomOf,
   aimSelfCheck,
@@ -81,9 +83,12 @@ import {
   classOf,
   decodeAim,
   landingOf,
+  AIM_HITBOXES,
+  liveGearMask,
   raycastBeam,
   raycastShot,
   shotAdvanced,
+  type ArenaAccount,
   type BossAccount,
   type Landing,
   type PlayerSlot,
@@ -234,8 +239,8 @@ const BEAM_HALO_W = 24;
 /** The strike's colour — the white of the beam's core, so a flash reads as the beam's. */
 const BEAM_HIT = '#ffffff';
 /** Strike nodes, one per part the beam can enter; the last one is the orb. */
-const BEAM_SPOTS = PART_HITBOXES.length + 1;
-const BEAM_CORE_SPOT = PART_HITBOXES.length;
+const BEAM_SPOTS = AIM_HITBOXES.length + 1;
+const BEAM_CORE_SPOT = AIM_HITBOXES.length;
 
 // The scene's projectile cap is `sprites.ts`'s {@link VISIBLE_PROJECTILES}, imported above.
 // It used to be typed here a second time under this name and a third time in `Arena.tsx` as
@@ -380,6 +385,7 @@ export interface ShotProps {
    * when no `Passage` is mounted, so this file is still correct on its own.
    */
   room?: Room;
+  arena?: ArenaAccount;
 }
 
 export function Shot({
@@ -391,6 +397,7 @@ export function Shot({
   budget = 0,
   feedEpoch = 0,
   room,
+  arena,
 }: ShotProps) {
   // Node arrays, one entry per seat, filled by the `ref` callbacks below. Indexed by seat
   // and never resized: the pool IS the seat table.
@@ -441,6 +448,7 @@ export function Shot({
       room !== undefined
         ? room === 'arena'
           ? ZONE_ARENA
+          : room === 'ossuary' ? ZONE_OSSUARY
           : local !== undefined && sideRoomOf(local) !== null
             ? local
             : ZONE_LOBBY
@@ -539,7 +547,7 @@ export function Shot({
       }
     };
     for (const i of hits) {
-      const r = PART_HITBOXES[i]!;
+      const r = AIM_HITBOXES[i]!;
       flash(i, b.x + r.x + r.w / 2, b.y + r.y + r.h / 2, 'hit');
     }
     if (core) flash(BEAM_CORE_SPOT, b.x + CORE.x, b.y + CORE.y, open ? 'hit' : 'absorb');
@@ -602,7 +610,14 @@ export function Shot({
     let dummy: number | null = null;
     const zone = players.slots[seat]?.zone;
     const chamber = zone === undefined ? null : roomRay(zone, x, y, dx, dy);
-    if (chamber !== null) {
+    if (zone === ZONE_OSSUARY) {
+      const lock = ossuaryLockInRay(x, y, dx, dy);
+      const scale = OSSUARY_LOCK_RANGE / (Math.hypot(dx, dy) || 1);
+      end = lock ?? { x: x + dx * scale, y: y + dy * scale };
+      core = false;
+      hit = 'miss';
+      if (tier === 2) drawBeam(seat, x, y, end.x, end.y);
+    } else if (chamber !== null) {
       end = chamber.end;
       core = false;
       // The local tracer forecasts its terminus. Only the signed release can move the target.
@@ -614,14 +629,14 @@ export function Shot({
       // The beam does not stop on the creature, so its END is a wall or the ray's full
       // length and the arrow's arrival there is a miss by construction; what it struck is
       // drawn now, where it stands, because the light is already there.
-      const ray = raycastBeam(x, y, dx, dy, b.parts, b.x, b.y);
+      const ray = raycastBeam(x, y, dx, dy, b.parts, b.x, b.y, liveGearMask(arena));
       end = ray.end;
       hit = 'miss';
       core = false;
       drawBeam(seat, x, y, end.x, end.y);
       strike(seat, x, y, end.x, end.y, ray.hits, ray.core);
     } else {
-      const ray = raycastShot(x, y, dx, dy, b.parts, b.x, b.y);
+      const ray = raycastShot(x, y, dx, dy, b.parts, b.x, b.y, liveGearMask(arena));
       end = ray;
       // The chain's answer, not the ray's: a sealed vent absorbs the shot and scores nothing
       // (`shoot.rs:492`), so it must not draw the hit spark. `ventOpen` is read at launch for
@@ -732,7 +747,8 @@ export function Shot({
       // The beam's arrow keeps flying to its wall; only the NUMBER moves, to where the
       // shot the chain took stops — the same ray tiers 0 and 1 launch with.
       const b = bossRef.current;
-      const ray = raycastShot(shot.x, shot.y, shot.dx, shot.dy, b.parts, b.x, b.y);
+      if (players.slots[localSeat]?.zone !== ZONE_ARENA) return;
+      const ray = raycastShot(shot.x, shot.y, shot.dx, shot.dy, b.parts, b.x, b.y, liveGearMask(arena));
       endAt.current[localSeat] = { x: ray.x, y: ray.y };
     };
     return () => {

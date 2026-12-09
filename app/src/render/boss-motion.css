@@ -130,3 +130,24 @@
     --windup-time: 440ms;
   }
 }
+
+.hr-boss-arrival { transform-origin: 0 0; }
+.hr-boss-arrival[data-entrance], .hr-gate-lift { transition: transform 100ms linear, opacity 100ms linear; }
+.hr-weapon[data-gear="saw"][data-frame="1"] .hr-rev-teeth { animation: hr-saw-hub .45s linear infinite; }
+@keyframes hr-saw-hub { to { transform: rotate(90deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .hr-boss-arrival[data-entrance], .hr-gate-lift { transition: none; }
+  .hr-weapon .hr-rev-teeth { animation: none !important; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hr-boss-arrival[data-entrance] :is([data-part="mace"], [data-part="claws"]) .hr-boss-pose {
+    transition: transform 100ms linear;
+    transform: translateY(var(--reach-y)) rotate(var(--reach));
+  }
+  .hr-boss-arrival[data-entrance] [data-part="claws"] .hr-boss-pose {
+    transform: translateY(var(--reach-y)) rotate(calc(0deg - var(--reach)));
+  }
+  .hr-saw-chain { animation: hr-saw-chain 170ms linear infinite; }
+  @keyframes hr-saw-chain { to { stroke-dashoffset: -18; } }
+}

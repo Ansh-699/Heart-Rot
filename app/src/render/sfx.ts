@@ -32,6 +32,10 @@ export type SfxName =
   | 'partBreak'
   | 'ventOpen'
   | 'volley'
+  | 'sawRev'
+  | 'sawLand'
+  | 'harpoonWind'
+  | 'harpoonLand'
   | 'slamWarn'
   | 'slam'
   | 'hurt'
@@ -269,6 +273,22 @@ const RECIPES: Readonly<Record<SfxName, Recipe>> = {
     tone(c, o, t, 'triangle', 140, 70, 0.12, 0.3);
   },
   // Two sawtooths 6 Hz apart beat against each other: a growl, not a note.
+  sawRev: (c, o, t) => {
+    tone(c, o, t, 'sawtooth', 45, 140, .68, .13);
+    gust(c, o, t, 'bandpass', 300, 1800, .75, .34, .18);
+  },
+  sawLand: (c, o, t) => {
+    tone(c, o, t, 'sawtooth', 182, 45, .27, .16);
+    noise(c, o, t, 'highpass', 550, .23, .22);
+  },
+  harpoonWind: (c, o, t) => {
+    for (let i = 0; i < 4; i++) noise(c, o, t + i * .095, 'bandpass', 1450 + i * 260, .055, .23);
+    tone(c, o, t, 'triangle', 86, 184, .55, .15);
+  },
+  harpoonLand: (c, o, t) => {
+    gust(c, o, t, 'bandpass', 2500, 230, .26, .018, .32);
+    tone(c, o, t + .12, 'triangle', 101, 48, .24, .24);
+  },
   slamWarn: (c, o, t) => {
     tone(c, o, t, 'sawtooth', 95, 95, 0.35, 0.2);
     tone(c, o, t, 'sawtooth', 101, 101, 0.35, 0.2);

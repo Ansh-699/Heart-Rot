@@ -17,7 +17,7 @@ const gifts: readonly [RaidBlessing, string, string][] = [
 export function RaidAbilities({ pending, submit }: RaidControls) {
   const store = useStore();
   // Subscribe to visible values. Each crank rewrites accounts even if no ability changed.
-  const supported = useSelect(s => s.arena?.raidCombatVersion === 1);
+  const supported = useSelect(s => (s.arena?.raidCombatVersion ?? 0) >= 1);
   const live = useSelect(s => s.status === 'live' && (mySeatSlot(s)?.hp ?? 0) > 0);
   const eligible = useSelect(s => !!raidLoadout(s)?.blessingAvailable);
   useSelect(s => s.arena?.phase);

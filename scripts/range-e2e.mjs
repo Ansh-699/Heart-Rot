@@ -7,9 +7,21 @@ const { SIDE_ROOMS, ZONE_RANGE } = await import('@heartrot/client');
 const { door } = SIDE_ROOMS.find(room => room.name === 'range');
 const sandbox = await startSandbox();
 let browser;
+let heartbeatTimer;
+let heartbeatPending = Promise.resolve();
+let heartbeatError;
 
 async function enterRange(page, seat) {
   await joinGuest(page, url, sandbox, seat);
+  if (seat === 1) {
+    // Both claims are committed. This fixture has an active raid and no scheduler.
+    // Keep its arena clock live so the feed watchdog does not treat an ordinary
+    // practice shot as the first snapshot after a connection loss.
+    await sandbox.advanceTicks(1);
+    heartbeatTimer = setInterval(() => {
+      heartbeatPending = heartbeatPending.then(() => sandbox.advanceTicks(2)).catch(err => { heartbeatError = err; });
+    }, 200);
+  }
   // Aiming at the middle of the stair leaves room for the final movement acknowledgement.
   await waitFor(async () => {
     const { x } = await sandbox.slot(seat);
@@ -65,7 +77,9 @@ try {
   await waitFor(async () => (await sandbox.slot(0)).lastShotTick > hero.lastShotTick, 'accepted plain practice shot during the raid');
   for (const p of [page, peer]) await p.getByText('×1', { exact: true }).waitFor();
 
+  const beforePeer = await sandbox.slot(1);
   await peer.keyboard.press('Space');
+  await waitFor(async () => (await sandbox.slot(1)).lastShotTick > beforePeer.lastShotTick, 'second signed practice shot');
   for (const p of [page, peer]) await p.getByText('×2', { exact: true }).waitFor();
   const sequence = (await sandbox.slot(1)).lastMoveSeq;
   await peer.keyboard.press('ArrowDown', { delay: 75 });
@@ -79,9 +93,12 @@ try {
     assert(receipts.some(tx => tx.data[0] === 7 && tx.data[4] === 0), 'missing signed tap shot');
   }
   if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT });
+  assert.ifError(heartbeatError);
   assert.deepEqual(sandbox.errors, []);
   console.log('Two players entered the range during an active raid. Both saw one mark per accepted practice shot and unchanged boss health.');
 } finally {
+  clearInterval(heartbeatTimer);
+  await heartbeatPending;
   await browser?.close();
   await sandbox.close();
 }

@@ -70,6 +70,7 @@ use ephemeral_rollups_pinocchio::consts::EXTERNAL_UNDELEGATE_DISCRIMINATOR;
 
 pub mod error;
 pub mod guards;
+pub mod gear;
 pub mod instruction;
 pub mod state;
 
@@ -81,6 +82,7 @@ pub mod state;
 /// the raycast boss stopped being the same boss. Edit the asset, re-run the tool.
 pub mod hitboxes;
 pub mod map;
+pub mod ossuary;
 
 /// The boss's body folded out of `hitboxes` -- the movement barrier `handlers::player`
 /// refuses a step into, since the raid walks the whole dais around the creature and a wall

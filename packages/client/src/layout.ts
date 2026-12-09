@@ -137,6 +137,7 @@ export const ZONE_ARENA = 1;
 export const ZONE_SECRET = SIDE_ZONE_BASE;
 export const ZONE_KEEP = SIDE_ZONE_BASE + 1;
 export const ZONE_RANGE = SIDE_ZONE_BASE + 2;
+export const ZONE_OSSUARY = 5;
 
 /**
  * May a seat in `zone` step from `y` to `ny`? The mirror of `handlers::player::may_move_to`,
@@ -338,7 +339,8 @@ function tierN(tier: number): number {
  * then on, so a client that would send `enter_gate` from another doorway reads this first
  * and does not — that refusal never heals by standing still.
  */
-export function lockedTier(arena: Pick<ArenaAccount, 'raidSize' | 'aliveCount' | 'difficulty'>): number | null {
+export function lockedTier(arena: Pick<ArenaAccount, 'raidSize' | 'aliveCount' | 'difficulty'> & Partial<Pick<ArenaAccount, 'raidCombatVersion' | 'phase'>>): number | null {
+  if ((arena.raidCombatVersion ?? 0) >= 2 && arena.phase !== undefined && arena.phase !== PHASE_LOBBY) return arena.difficulty;
   return arena.raidSize === 0 && arena.aliveCount === 0 ? null : arena.difficulty;
 }
 
@@ -678,6 +680,11 @@ export type ArenaAccount = {
    */
   difficulty: number;
   raidCombatVersion?: number;
+  /** Encounter v2. West/east lock bits and replicated boss equipment. */
+  ossuaryLocks?: number;
+  sawHp?: number;
+  harpoonHp?: number;
+  gearLane?: number;
   arenaId: bigint;
   crankTaskId: bigint;
   /** The authoritative clock. Also the crank-liveness heartbeat. */
@@ -798,12 +805,12 @@ export function shotAdvanced(before: Pick<PlayerSlot, 'zone' | 'lastShotTick'>, 
 
 /** The event and its sequence share a nibble. Older programs have no raid actions. */
 export function raidEventStamp(slot: PlayerSlot, arena: ArenaAccount): number {
-  return arena.raidCombatVersion === 1 ? ((slot.combatWord ?? 0) >>> 20) & 15 : 0;
+  return (arena.raidCombatVersion ?? 0) >= 1 ? ((slot.combatWord ?? 0) >>> 20) & 15 : 0;
 }
 
 /** Decode the live seat and the raid's shared boss-part milestones. */
 export function raidCombat(slot: PlayerSlot, arena: ArenaAccount, boss: BossAccount) {
-  const word = arena.raidCombatVersion === 1 ? slot.combatWord ?? 0 : 0;
+  const word = (arena.raidCombatVersion ?? 0) >= 1 ? slot.combatWord ?? 0 : 0;
   const giftsEvent = (word >>> 16) & 15;
   const stamp = raidEventStamp(slot, arena);
   const blessings: RaidBlessing[] = [];
@@ -812,7 +819,7 @@ export function raidCombat(slot: PlayerSlot, arena: ArenaAccount, boss: BossAcco
     if (gift) blessings.push(gift);
   }
   const broken = boss.parts.filter((hp, i) => hp === 0 && (boss.partsMax[i] ?? 0) > 0).length;
-  const live = arena.raidCombatVersion === 1 && arena.phase === PHASE_FIGHTING
+  const live = (arena.raidCombatVersion ?? 0) >= 1 && arena.phase === PHASE_FIGHTING
     && slot.occupied && (arena.seatOccupied & (1 << slot.seat)) !== 0 && slot.hp > 0 && slot.zone === ZONE_ARENA;
   const threshold = blessings.length === 0 ? 1 : 3 + arena.difficulty;
   return {
@@ -890,6 +897,10 @@ export function decodeArena(data: Uint8Array): ArenaAccount {
   const o = ARENA.offsets;
   const v = open(data, 'Arena', ARENA.discriminator, ARENA.size);
 
+  const version = v.getUint8(o.raid_combat_version);
+  const seats = v.getUint32(o.seat_occupied, true);
+  // The last byte in each of the first five bullet slots carries encounter metadata.
+  const gearByte = (index: number) => version >= 2 ? v.getUint8(o.bullets + index * BULLET.size + 7) : 0;
   const bullets: Bullet[] = [];
   for (let i = 0; i < MAX_BULLETS; i++) {
     const b = o.bullets + i * BULLET.size;
@@ -910,12 +921,16 @@ export function decodeArena(data: Uint8Array): ArenaAccount {
     bulletCursor: v.getUint8(o.bullet_cursor),
     raidSize: v.getUint8(o.raid_size),
     difficulty: v.getUint8(o.difficulty),
-    raidCombatVersion: v.getUint8(o.raid_combat_version),
+    raidCombatVersion: version,
+    ossuaryLocks: version >= 2 ? (seats >>> MAX_SEATS) & 3 : 0,
+    sawHp: gearByte(0) | (gearByte(1) << 8),
+    harpoonHp: gearByte(2) | (gearByte(3) << 8),
+    gearLane: gearByte(4),
     arenaId: v.getBigUint64(o.arena_id, true),
     crankTaskId: v.getBigInt64(o.crank_task_id, true),
     tick: v.getUint32(o.tick, true),
     enrageAtTick: v.getUint32(o.enrage_at_tick, true),
-    seatOccupied: v.getUint32(o.seat_occupied, true),
+    seatOccupied: seats & ((1 << MAX_SEATS) - 1),
     incarnation: v.getUint16(o.incarnation, true),
     crankAuthority: bytes(data, o.crank_authority, 32),
     validatorIdentity: bytes(data, o.validator_identity, 32),
@@ -1237,7 +1252,16 @@ export function layoutSelfCheck(): void {
     v.setUint32(o.roll_requested_tick, 111, true);
     v.setUint32(o.fight_at_tick, 1_434, true);
     data[o.next_affix_seed] = 0xab;
+    v.setUint32(o.seat_occupied, (3 << MAX_SEATS) | 5, true);
+    for (const [i, byte] of [224, 1, 104, 1, 6].entries()) {
+      data[o.bullets + i * BULLET.size + 7] = byte;
+    }
+    const legacy = decodeArena(data);
+    ok(legacy.seatOccupied === 5 && legacy.ossuaryLocks === 0 && legacy.sawHp === 0, 'legacy snapshots ignore reserved encounter bytes');
+    v.setUint8(o.raid_combat_version, 2);
     const a = decodeArena(data);
+    ok(a.seatOccupied === 5 && a.ossuaryLocks === 3, 'lock bits do not count as players');
+    ok(a.sawHp === 480 && a.harpoonHp === 360 && a.gearLane === 6, 'gear spans bullet padding slots');
     ok(a.phase === PHASE_MUSTERING, 'phase 6 decodes as MUSTERING');
     // `raid_size` is the reinterpreted `_pad0` at offset 7, between `outcome` and the low
     // byte of `arena_id`; both neighbours are plausible small numbers, so both are pinned.

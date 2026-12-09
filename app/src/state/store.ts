@@ -32,6 +32,7 @@ import { recordWorld, recordWrites } from '../net/metrics';
 import {
   CLASS_ARCHER,
   ZONE_ARENA,
+  ZONE_OSSUARY,
   createRpc,
   guestProof,
   loadOrCreateSession,
@@ -438,6 +439,25 @@ const BENIGN_START: ReadonlySet<string> = new Set([
  * tampered value is the Worker's `skinId out of range` to refuse and the loader's
  * "Try again" / "Change marker" to recover from; only the shape is checked here.
  */
+const RESUME_KEY = 'heartrot.lastRaid';
+type ResumeHint = Pick<MatchInfo, 'arenaId' | 'incarnation'>;
+
+function resumeHint(session: string): ResumeHint | undefined {
+  try {
+    const raw = localStorage.getItem(RESUME_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved?.session === session) return { arenaId: saved.arenaId, incarnation: saved.incarnation };
+  } catch { /* storage disabled or a discarded record */ }
+}
+
+function rememberSeat(session: string, match?: ResumeHint): void {
+  try {
+    if (match) localStorage.setItem(RESUME_KEY, JSON.stringify({ session, arenaId: match.arenaId, incarnation: match.incarnation }));
+    else if (resumeHint(session)) localStorage.removeItem(RESUME_KEY);
+  } catch { /* storage is optional */ }
+}
+
 const SKIN_KEY = 'heartrot.skin';
 
 function storedSkin(): number | null {
@@ -601,6 +621,7 @@ export function createStore(): Store {
    */
   const release = async (proof = leaveBody()): Promise<void> => {
     settling = false;
+    if (state.sessionKey) rememberSeat(state.sessionKey.address);
     seatHeld = false;
     set({ match: null, arena: null, boss: null, players: null, status: 'idle', error: null });
     const body = await proof;
@@ -646,12 +667,14 @@ export function createStore(): Store {
           const match = await postJson<MatchInfo>('/api/session/init', {
             ...(await identity()),
             sessionPubkey: sessionKey.address,
+            resume: resumeHint(sessionKey.address),
             skinId,
             classId,
           });
           // `connecting`, not `live`: a seat is not a subscription. The world stays null
           // until the sync layer has taken its `getMultipleAccounts` snapshot, because
           // subscribing alone delivers nothing until the next write.
+          rememberSeat(sessionKey.address, match);
           set({ match, status: 'connecting' });
           return;
         } catch (error) {
@@ -780,7 +803,7 @@ export function createStore(): Store {
       recordWorld(update.arena?.tick, slot?.lastMoveSeq, slot?.lastShotTick);
       recordWrites(update.arena?.tick, update.players?.slots);
       // Through a gate: the wish is spent, whichever gate it was.
-      if (state.wantTier !== null && slot?.zone === ZONE_ARENA) set({ wantTier: null });
+      if (state.wantTier !== null && (slot?.zone === ZONE_ARENA || slot?.zone === ZONE_OSSUARY)) set({ wantTier: null });
 
       // Our seat is gone. Someone released it — another tab of ours pressing Exit, a
       // beacon from a window that closed, or the Worker's reaper — and the match we are
@@ -868,6 +891,7 @@ export function createStore(): Store {
       // The proof first, while the provider still answers; then the provider forgets;
       // then the store. See the `Store` doc for the order.
       const proof = leaveBody();
+      if (state.sessionKey) rememberSeat(state.sessionKey.address);
       await logout?.();
       // `guest` goes with it: the landing's "Play now" is the same offer again, while
       // "Sign in" makes the next raid a named one. The marker stays — it is the
@@ -913,7 +937,8 @@ export function screenOf(state: State): Screen {
     if (!state.seeking) return 'onboarding';
     return state.skinChosen ? 'joining' : 'select';
   }
-  return mySeatSlot(state)?.zone === ZONE_ARENA ? 'arena' : 'lobby';
+  const zone = mySeatSlot(state)?.zone;
+  return zone === ZONE_ARENA || zone === ZONE_OSSUARY ? 'arena' : 'lobby';
 }
 
 // ---------------------------------------------------------------------------

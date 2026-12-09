@@ -102,6 +102,7 @@ import {
   TICK_MS,
   ZONE_ARENA,
   ZONE_LOBBY,
+  ZONE_OSSUARY,
   gateAt,
   isFurious,
   raidEventStamp,
@@ -118,6 +119,7 @@ import {
 
 import { useSeatInterpolation, type PredictedSelf, type Predictor } from '../net/predict';
 import { BOSS_ARENA, RAID_BACKDROPS } from './BossArena';
+import { EncounterWarning, OPENING_SHOT_TICK, encounterElapsed } from './BossEncounter';
 import { animateBossImpact, Boss, bossImpact } from './Boss';
 import { Knight, knightDrawOrder } from './Knight';
 import { FIRE_DEFS, FIRE_PILLAR, FIRE_RING } from './fire.gen';
@@ -125,6 +127,7 @@ import { ORDNANCE_DEFS, ORD_BULLET, ORD_BURST, ORD_THORN } from './ordnance.gen'
 import { play } from './sfx';
 import { Shot } from './Shot';
 import { Spawn } from './Spawn';
+import { Ossuary } from './Ossuary';
 import { WAITING } from './WaitingRoom';
 import { useViewport, type Room } from './viewport';
 import { VOID } from './rooms.gen';
@@ -360,7 +363,7 @@ export const CAMERA_EASE = 'cubic-bezier(0.65, 0, 0.20, 1)';
 const HOLD_CEILING_MS = 1000;
 
 /** Which room a `zone` byte names. The only place the two vocabularies are joined. */
-export const roomOf = (zone: number): Room => (zone === ZONE_ARENA ? 'arena' : 'lobby');
+export const roomOf = (zone: number): Room => (zone === ZONE_ARENA ? 'arena' : zone === ZONE_OSSUARY ? 'ossuary' : 'lobby');
 
 /**
  * Is this seat's content drawn right now? R3, and the ONE answer to it — the seat loop
@@ -462,6 +465,8 @@ function volleyTelegraph(
   players: PlayersAccount,
 ): { lines: Array<readonly [number, number, number, number]>; ticksToImpact: number } | null {
   if (arena.phase !== PHASE_FIGHTING) return null;
+  const elapsed = encounterElapsed(arena);
+  if (elapsed !== null && elapsed <= OPENING_SHOT_TICK) return null;
   if (boss.targetSeat === NO_TARGET) return null;
   // `attack_timer` is decremented every tick and the volley leaves on the tick it reads
   // zero, so the published value IS the number of ticks until impact.
@@ -918,7 +923,9 @@ export function Arena({
   // (`docs/review/render.md`, minor 1).
   const windupMs = SLAM_TELEGRAPH_TICKS * tickMs;
 
-  const slam = slamTelegraph(arena, boss);
+  const potentialSlam = slamTelegraph(arena, boss);
+  const elapsed = encounterElapsed(arena);
+  const slam = potentialSlam && elapsed !== null && elapsed + potentialSlam.ticksToImpact < OPENING_SHOT_TICK + SLAM_TELEGRAPH_TICKS ? null : potentialSlam;
   const slamRef = useRef<SVGGElement | null>(null);
   const slamFills = useRef<(SVGGElement | null)[]>([]);
   const slamElapsed = slam === null || reduced ? null : (SLAM_TELEGRAPH_TICKS - slam.ticksToImpact) * tickMs;
@@ -1039,6 +1046,7 @@ export function Arena({
   return (
     <div
       ref={boxRef}
+      data-tier={shown === 'arena' ? arena.difficulty : undefined}
       className={className}
       // The flex centring is gone with the camera: there is nothing left to centre, the
       // room fills the stage. `overflow: hidden` stays because the void bleed is allowed to
@@ -1059,7 +1067,7 @@ export function Arena({
         shapeRendering="geometricPrecision"
         style={{ display: 'block', width: '100%', height: '100%' }}
         role="img"
-        aria-label={`Boss arena, tick ${arena.tick}, ${arena.aliveCount} raiders alive`}
+        aria-label={`${shown === 'ossuary' ? 'Flooded Ossuary' : 'Boss arena'}, tick ${arena.tick}, ${arena.aliveCount} raiders alive`}
       >
         <defs>
           {/* The boss ends where the boss ENDS. At SCALE=3 the sprite is 810 units tall and
@@ -1124,7 +1132,7 @@ export function Arena({
         >
           {/* Rows 1-6: the active room, whole. Exactly one is mounted — R3 depends on it,
               and so does the frame budget: two rooms is two full scene rasters. */}
-          {shown === 'lobby' ? WAITING : BOSS_ARENA}
+          {shown === 'lobby' ? WAITING : shown === 'ossuary' ? <Ossuary arena={arena} /> : BOSS_ARENA}
           {shown === 'arena' && RAID_BACKDROPS[arena.difficulty]}
 
           {/* The side room the local seat is in, painted over the waiting area (its veil
@@ -1138,7 +1146,7 @@ export function Arena({
               carries, and the one still here needs to see it where the decision is made —
               over the gate that raid went through (`arena.difficulty`, locked by then), in
               digits below its difficulty plaque. The clock updates independently of the static room. */}
-          {shown === 'lobby' && !inRoom && arena.phase === PHASE_MUSTERING && raidGate !== undefined && (
+          {shown === 'lobby' && !inRoom && arena.phase === PHASE_MUSTERING && arena.fightAtTick > 0 && raidGate !== undefined && (
             <g
               className="gate-clock"
               aria-hidden="true"
@@ -1233,6 +1241,8 @@ export function Arena({
               <Boss key={bossGeneration} boss={boss} arena={arena} slamLane={slam?.lane ?? null} aimingVolley={volley !== null} />
             </g>
           )}
+
+          {shown === 'arena' && <EncounterWarning key={bossGeneration} arena={arena} boss={boss} />}
 
           {/* Row 10. Over the boss because the hand that lands in the lane is drawn over it
               too, and a wind-up you cannot see through the mace is not a wind-up. Under the
@@ -1353,7 +1363,7 @@ export function Arena({
               ))}
           </g>
 
-          {shown === 'arena' && arena.raidCombatVersion === 1 &&
+          {shown === 'arena' && (arena.raidCombatVersion ?? 0) >= 1 &&
             <RaidEffects key={`${bossGeneration}-${rosterEpoch}`} arena={arena} boss={boss} players={players} localSeat={localSeat ?? -1}/>}
           {/* Row 12 — THE PLAYER IS ON TOP. Every scene layer is behind this one, and the
               only thing above it is the arrow the player fires.
@@ -1406,6 +1416,7 @@ export function Arena({
             localSeat={localSeat}
             reduced={reduced}
             frameRef={shotFrame}
+            arena={arena}
             budget={shownBullets.length}
             feedEpoch={rosterEpoch}
             room={shown}

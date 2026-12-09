@@ -108,6 +108,14 @@ fn heartburst(arena: &mut Arena, boss: &mut Boss, slot: &mut PlayerSlot) -> Prog
     if dealt > 0 {
         shoot::recompute_vent(boss, arena.raid_size, arena.difficulty);
     }
+    let gear_mask = crate::gear::live_mask(arena);
+    for (gear, rect) in crate::gear::HITBOXES.iter().enumerate() {
+        if gear_mask & (1 << gear) != 0
+            && in_radius(x - x.clamp(rect.x, rect.x + rect.w - 1), y - y.clamp(rect.y, rect.y + rect.h - 1))
+        {
+            dealt += u32::from(crate::gear::damage(arena, gear, damage));
+        }
+    }
     if boss.vent_open == 1 && in_radius(x - CORE_X, y - CORE_Y) {
         dealt += u32::from(shoot::drain(&mut boss.core_hp, damage));
         if boss.core_hp == 0 {

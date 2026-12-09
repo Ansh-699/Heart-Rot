@@ -474,6 +474,7 @@ pub const ZONE_ARENA: u8 = 1;
 pub const ZONE_SECRET: u8 = 2;
 pub const ZONE_KEEP: u8 = 3;
 pub const ZONE_RANGE: u8 = 4;
+pub const ZONE_OSSUARY: u8 = 5;
 
 // One zone per side room, contiguous from `ZONE_SECRET`: `player::room_of` indexes the table
 // by `zone - ZONE_SECRET`, and a room without a zone (or a zone without a room) is a seat
@@ -585,6 +586,7 @@ pub struct Bullet {
     pub dy: i8,
     /// `BULLET_FREE` or `BULLET_ACTIVE`. u8, not bool — bool is not `Pod`.
     pub active: u8,
+    /// Arena-owned metadata in v2. Projectile writers must preserve this byte.
     pub _pad0: u8,
 }
 
@@ -646,16 +648,13 @@ pub struct Arena {
     /// The authoritative clock. Never wall-clock: cranks make no timing guarantee,
     /// The target interval is `TICK_MS`.
     pub tick: u32,
-    /// Tick at which the raid enrages, or 0 for "no fight is running".
-    ///
-    /// **Match state, not creation state.** Stamped by [`Arena::begin_fight`] as
-    /// `tick + ENRAGE_TICKS` and zeroed by [`Arena::begin_next_incarnation`]; `init` does
-    /// not write it. It therefore reads 0 for the whole of [`PHASE_MUSTERING`], which
-    /// `tick.rs`'s existing `!= 0` guard already treats as "not armed" — a client drawing
-    /// an enrage clock must check the phase, not just this field.
+    /// Active deadline: the v2 approach floor times out here during exploration.
+    /// The first exit clears the floor deadline, then the first fighting tick
+    /// receives a fresh six-minute budget from `begin_fight`.
     pub enrage_at_tick: u32,
     /// One bit per seat, low `MAX_SEATS` bits. Lets the Worker allocate a seat from a
-    /// single u32 without decoding the 1,924-byte `Players` account.
+    /// single u32 without decoding the roster. V2 uses bits 20 and 21 for the west
+    /// and east bridge locks, respectively. Seat checks mask off those bits.
     pub seat_occupied: u32,
     pub incarnation: u16,
     /// `TIER_EASY..=TIER_HARD` — which of the three gates this raid was opened through.
@@ -671,7 +670,7 @@ pub struct Arena {
     /// account did not grow, `LAYOUT_VERSION` stays 1, and every account already on chain
     /// carries 0 here — EASY, which is exactly the tuning it was fighting.
     pub difficulty: u8,
-    /// 1 once an upgraded program has initialized or ticked this arena. Was zero padding.
+    /// Encounter rules for this incarnation. Live v1 raids keep their original mechanics.
     pub raid_combat_version: u8,
     /// Treasury authorized to arm and settle the task sponsored by this arena.
     pub crank_authority: [u8; 32],
@@ -698,24 +697,9 @@ pub struct Arena {
     ///
     /// Meaningful only while `phase == PHASE_ROLLING`; `begin_next_incarnation` clears it.
     pub roll_requested_tick: u32,
-    /// Tick at which [`PHASE_MUSTERING`] flips to [`PHASE_FIGHTING`]. Set by tag 3
-    /// `begin_muster` to `tick + MUSTER_TICKS`; the crank performs the flip, so twenty
-    /// browsers agree on when the fight starts without talking to each other.
-    ///
-    /// Claimed out of `_pad2`, the same move `outcome` made out of `_pad0`: no field moves,
-    /// the account does not grow, `size_of::<Arena>()` stays 1200 and `LAYOUT_VERSION`
-    /// stays 1.
-    ///
-    /// **Zero means "no muster is scheduled"** — which is what it already means on every
-    /// account on devnet, all of which carry zeros here and none of which can be in
-    /// `PHASE_MUSTERING` (6 did not exist when they were written). So there is no
-    /// migration. [`Arena::begin_fight`] gates on the phase rather than on this field
-    /// precisely so a live account cannot be affected by the reinterpretation.
-    ///
-    /// Cleared at the flip and by [`Arena::begin_next_incarnation`], so it is non-zero
-    /// only while a muster is actually running. **This is the last free `u32` in `Arena`**:
-    /// `_pad1` (2 B @ 38) is all that remains — `raid_size` took the byte at 7 — and
-    /// anything wider has to append past `next_affix_seed`, which grows a delegated account.
+    /// Tick at which the boss wakes. Legacy raids set this when mustering starts.
+    /// V2 keeps it zero while exploring, then the first signed north exit arms the
+    /// reveal. Crossing again cannot extend it. Cleared when fighting begins.
     pub fight_at_tick: u32,
     /// The VRF seed for the **next** incarnation, or all-zero for "none".
     ///
@@ -832,9 +816,10 @@ const _: () = {
 /// [`OUTCOME_UNDECIDED`] there, which `write_leaderboard` must refuse. It exists so a crank
 /// that dies during the muster cannot wedge three delegated accounts in a phase with no
 /// exit; if arenas start burning this way, the crank is dying and that is the real fault.
-const PHASE_EDGES: [(u8, u8); 13] = [
+const PHASE_EDGES: [(u8, u8); 14] = [
     (PHASE_LOBBY, PHASE_MUSTERING),
     (PHASE_MUSTERING, PHASE_FIGHTING),
+    (PHASE_MUSTERING, PHASE_SETTLING),
     (PHASE_MUSTERING, PHASE_SETTLED),
     (PHASE_FIGHTING, PHASE_SETTLING),
     (PHASE_FIGHTING, PHASE_SETTLED),
@@ -884,15 +869,14 @@ impl Arena {
     /// can skip `step` on the flip tick: the fight begins on the *next* tick, which keeps
     /// "the first tick of FIGHTING" one thing rather than two.
     ///
-    /// The gate is the phase, never `fight_at_tick != 0`. Every account already on devnet
-    /// carries zero there and none of them can be in [`PHASE_MUSTERING`], so this cannot
-    /// fire on live state. A `MUSTERING` arena that somehow held a zero deadline flips
-    /// immediately, which is the safe direction — the alternative is a muster with no end.
+    /// For v2 the shared floor has its own bounded deadline. Only a signed north
+    /// exit changes a zero boss deadline to an armed reveal.
     pub fn begin_fight(&mut self) -> bool {
-        if self.phase != PHASE_MUSTERING || self.tick < self.fight_at_tick {
+        if self.phase != PHASE_MUSTERING || crate::ossuary::exploring(self) || self.tick < self.fight_at_tick {
             return false;
         }
         self.phase = PHASE_FIGHTING;
+        crate::gear::equip(self);
         // Saturating rather than wrapping: at u32::MAX ticks (13.6 years at 100 ms) the
         // fight simply never enrages, which beats a deadline that lands in the past.
         self.enrage_at_tick = self.tick.saturating_add(ENRAGE_TICKS);
@@ -915,7 +899,8 @@ impl Arena {
         if outcome == OUTCOME_UNDECIDED || outcome > OUTCOME_ENRAGE {
             return false;
         }
-        if self.phase != PHASE_FIGHTING || self.outcome != OUTCOME_UNDECIDED {
+        let floor_loss = outcome != OUTCOME_WIN && crate::ossuary::exploring(self);
+        if (self.phase != PHASE_FIGHTING && !floor_loss) || self.outcome != OUTCOME_UNDECIDED {
             return false;
         }
         self.outcome = outcome;
@@ -1024,6 +1009,7 @@ impl Arena {
         // fight stopped getting harder tens of thousands of incarnations earlier. An error
         // here would name a failure mode no raid can reach.
         self.incarnation = self.incarnation.saturating_add(1);
+        self.raid_combat_version = crate::gear::VERSION;
         self.outcome = OUTCOME_UNDECIDED;
         self.tick = 0;
         self.enrage_at_tick = 0;

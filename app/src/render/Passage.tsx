@@ -86,11 +86,12 @@ import {
   TIER_EASY,
   ZONE_ARENA,
   ZONE_LOBBY,
+  ZONE_OSSUARY,
   gateAt,
   type Gate,
 } from '@heartrot/client';
 
-import { Arena, CAMERA_EASE, usePrefersReducedMotion, type ArenaProps } from './Arena';
+import { Arena, CAMERA_EASE, roomOf, usePrefersReducedMotion, type ArenaProps } from './Arena';
 import { play } from './sfx';
 import { ARENA_UNITS, SELF_SNAP } from './sprites';
 import { VIEW_ARENA, VIEW_LOBBY, type Room } from './viewport';
@@ -212,10 +213,9 @@ const ALL_KEYFRAMES = [FADE_IN, FADE_OUT, ...GATES.map(liftOf), WASH, BLOOM, RIS
  * `ZONE_LOBBY` is a return to the waiting room and not a passage.
  */
 export function passageFires(prev: number | null, next: number): boolean {
-  return prev !== null && prev !== next && next === ZONE_ARENA;
+  return prev !== null && prev !== next && (next === ZONE_ARENA || next === ZONE_OSSUARY);
 }
 
-const roomOf = (zone: number): Room => (zone === ZONE_ARENA ? 'arena' : 'lobby');
 
 /**
  * Every self-check in this file, module-scope so the two that need a live DOM node can run
@@ -352,7 +352,7 @@ export function Passage(props: PassageProps) {
     const opens = !resync && passageFires(was, zone);
     if (opens) {
       const gate = GATES[lastGate.current ?? arena.difficulty] ?? HOME_GATE;
-      setBeat((b) => ({ n: (b?.n ?? 0) + 1, live: phase === PHASE_FIGHTING, to: roomOf(zone), gate }));
+      setBeat((b) => ({ n: (b?.n ?? 0) + 1, live: phase === PHASE_FIGHTING || was === ZONE_OSSUARY, to: roomOf(zone), gate }));
       // Latched here rather than only in the beat's own effect, so `covering` is true for
       // every re-run of THIS effect from the moment the beat opens — which is what finding
       // 2's guard below reads. The beat effect sets it again, because `reduced` changing
@@ -472,7 +472,7 @@ export function Passage(props: PassageProps) {
         setCover(false);
 
         push(veil.animate(FADE_OUT, { duration: revealMs * FLAT_OUT, easing: 'ease-out', fill: 'forwards' }));
-        if (!reduced) {
+        if (!reduced && !beat.live && beat.to === 'arena') {
           // The eye rises through the gate into the pit. A pure composited translate over
           // the boss's filter.
           push(
@@ -481,7 +481,7 @@ export function Passage(props: PassageProps) {
               ?.animate(RISE, { duration: revealMs, easing: CAMERA_EASE, fill: 'both' }),
           );
         }
-        if (long) {
+        if (long && beat.to === 'arena') {
           // The arena resolves outward from the place you walked in.
           push(
             mouthB.current?.animate(FADE_OUT, { duration: revealMs * MOUTH_OUT, easing: 'ease-out', fill: 'forwards' }),

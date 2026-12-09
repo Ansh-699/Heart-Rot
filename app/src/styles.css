@@ -1316,6 +1316,16 @@ a.dev-tx-sig {
     url('/dungeon/threshold.webp') 28% center / cover no-repeat, #070811;
 }
 [data-portrait-lobby] #waiting-room > .vp-void { fill: transparent; }
+/* The same tier gallery seen above the pit continues behind the portrait HUD. */
+[data-portrait-arena] {
+  --pit-gallery: url('/dungeon/floor-1.webp');
+  background: linear-gradient(180deg, rgb(8 10 18 / 84%), rgb(8 10 18 / 67%) 42%, rgb(8 10 18 / 84%)),
+    var(--pit-gallery) 30% center / cover no-repeat, #080a12;
+}
+[data-portrait-arena][data-tier="1"] { --pit-gallery: url('/dungeon/floor-2.webp'); }
+[data-portrait-arena][data-tier="2"] { --pit-gallery: url('/dungeon/floor-3.webp'); }
+[data-portrait-arena] #boss-arena > .vp-void { fill: transparent; }
+
 [data-portrait-lobby]::after {
   content: '';
   position: absolute;

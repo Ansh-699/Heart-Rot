@@ -49,7 +49,11 @@ import {
   TIER_NAMES,
   ZONE_ARENA,
   ZONE_LOBBY,
+  ZONE_OSSUARY,
+  ossuaryExit,
+  ossuaryAim,
   autoAim,
+  liveGearMask,
   classOf,
   confirmSignature,
   assertErIdentity,
@@ -708,7 +712,8 @@ function useGameplay(host: HTMLElement | null, link: Link) {
         const state = store.getState();
         const zone = mySeatSlot(state)?.zone;
         const { x, y, facing } = predictor.self;
-        if (zone === ZONE_ARENA && state.boss) return autoAim(x, y, state.boss) ?? octantAim(facing);
+        if (zone === ZONE_OSSUARY) return ossuaryAim(x, y, state.arena?.ossuaryLocks ?? 0) ?? octantAim(facing);
+        if (zone === ZONE_ARENA && state.boss) return autoAim(x, y, state.boss, liveGearMask(state.arena)) ?? octantAim(facing);
         return (zone === undefined ? null : rangeAim(zone, x, y)) ?? octantAim(facing);
       },
       onMove: (dir) => {
@@ -830,9 +835,11 @@ function useGateEntry(link: Link): void {
       // it sends into `WrongPhase`, and `Gate.tsx`'s dev self-check pins the mirror.
       if (!gateOpen(state.arena?.phase ?? PHASE_LOBBY)) return;
       const slot = mySeatSlot(state);
-      if (!slot || slot.zone !== ZONE_LOBBY) return;
+      if (!slot || slot.hp === 0 || (slot.zone !== ZONE_LOBBY && slot.zone !== ZONE_OSSUARY)) return;
+      const exitingFloor = slot.zone === ZONE_OSSUARY;
+      if (exitingFloor && (state.arena?.ossuaryLocks !== 3 || !ossuaryExit(slot.x, slot.y))) return;
       // Any of the three gates; `gateAt` is the predicate `enter_gate` runs.
-      const here = gateAt(slot.x, slot.y);
+      const here = exitingFloor ? state.arena?.difficulty ?? null : gateAt(slot.x, slot.y);
       if (here === null) return;
       // The raid fights ONE boss, tuned by the gate its first raider chose. The chain
       // refuses every other doorway with `WrongGate` (21), and unlike `NotOnGate` no
@@ -895,11 +902,9 @@ function useGateEntry(link: Link): void {
 /**
  * Through the gate with the boss still asleep — arm the muster.
  *
- * This is where the "Wake it up" button went. The gate *is* the interaction: `enter_gate`
- * already records commitment permanently, so the first knight through it opens a
- * fixed-length window (`begin_muster` stamps `fight_at_tick = tick + MUSTER_TICKS`) and
- * the chain's own crank ends it. Nobody has to press anything, no host can disconnect
- * holding the raid hostage, and a raid can never fail to start.
+ * Entering the first gate arms the shared crank. It times the Ossuary while the
+ * party lowers the bridge, then counts down the boss entrance from the north arch.
+ * An active legacy raid keeps its original muster countdown.
  *
  * Nineteen of twenty clients lose the race and the route answers `already_started`, which
  * `startMatch` treats as the success it is.
@@ -911,7 +916,10 @@ function useGateEntry(link: Link): void {
  */
 function useMuster(): void {
   const store = useStore();
-  const throughGate = useSelect((s) => mySeatSlot(s)?.zone === ZONE_ARENA);
+  const throughGate = useSelect((s) => {
+    const zone = mySeatSlot(s)?.zone;
+    return zone === ZONE_ARENA || zone === ZONE_OSSUARY;
+  });
   const asleep = useSelect((s) => s.arena?.phase === PHASE_LOBBY);
 
   useEffect(() => {
@@ -1016,7 +1024,7 @@ function useMatchLink(onFeedDrop: () => void): Link {
     };
     let seatSeen = false;
     let seatRetry = 0;
-    const predictor = createPredictor();
+    const predictor = createPredictor(() => store.getState().arena?.ossuaryLocks ?? 0);
     const accounts = {
       arena: addr(match.arenaPda),
       boss: addr(match.bossPda),

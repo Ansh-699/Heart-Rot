@@ -21,7 +21,11 @@ Select **Enter raid**, choose a marker, then play as a guest or sign in with a w
 | Cast Heartburst at full charge | Q |
 | Inspect your signed transactions | Backtick, then select a signature |
 
-The original charged beam, movement and bow shots work with the existing raid program. In an arena running the upgraded rules, consecutive hits and well-timed dodges charge Heartburst. Its shockwave damages nearby boss parts, clears nearby projectiles and can finish the exposed core. Breaking boss parts unlocks blessings for contributing players. Fletching raises arrow damage, Vitality raises health and Resonance strengthens the next bursts. The HUD reads these values from each player's seat. When a shot lands, the damage number comes from the change in that archer’s recorded damage. Both players see the boss shed the same broken parts.
+Beyond the difficulty gates lies the **Flooded Ossuary**. You have 90 seconds to shoot the west and east chain locks from the south bank. The sentries mark a lane before firing down it. Both locks lower one shared bridge. Cross to the north arch to start the three-second boss entrance. You can clear the floor alone or split the locks with another archer.
+
+The first boss shot follows the line directly beneath the exposed heart. **Medium** adds a breakable chain saw with a quarter-circle sweep. **Hard** adds a harpoon that pulls archers caught in its marked lane. Shoot a weapon during its wind-up to break it and cancel the attack. Movement, locks, weapon health, damage and encounter timing are validated by the program. The browser animates the resulting account state.
+
+The charged beam, movement and bow shots also work in older raids. In an arena running the upgraded rules, consecutive hits and well-timed dodges charge Heartburst. Its shockwave damages nearby boss parts, clears nearby projectiles and can finish the exposed core. Breaking boss parts unlocks blessings for contributing players. Fletching raises arrow damage, Vitality raises health and Resonance strengthens the next bursts. The HUD reads these values from each player's seat. When a shot lands, the damage number comes from the change in that archer’s recorded damage. Both players see the boss shed the same broken parts.
 
 ## What goes on chain
 

@@ -33,7 +33,7 @@ use crate::handlers::shoot::recompute_vent;
 // importing them is what makes the thorn a bullet leaves and the thorn a player shoots
 // off one object.
 use crate::hitboxes::{Muzzle, MUZZLES, N_MUZZLES};
-use crate::map;
+use crate::{gear, map};
 use crate::state::{
     bullet_damage, core_hp_required, load_mut, slam_damage, Arena, Boss, Players, BULLET_ACTIVE,
     BULLET_FREE, FURY_EXTRA_BULLETS_BY_TIER, FURY_VOLLEY_INTERVAL_TICKS, MAX_BULLETS, MAX_SEATS,
@@ -553,6 +553,52 @@ fn strike_lane(
     }
 }
 
+/// Freeze the warning on its first tick. At impact, only survivors still in the
+/// announced shape are affected, and destroying the weapon suppresses the impact.
+fn step_gear(
+    arena: &mut Arena,
+    boss: &Boss,
+    players: &mut Players,
+    live: &mut [Target; MAX_SEATS],
+    live_n: &mut usize,
+    elapsed: u32,
+    damage: u16,
+) {
+    let Some((weapon, offset)) = gear::attack(arena, elapsed) else { return };
+    if offset == 0 {
+        if let Some(nearest) = live[..*live_n].iter().min_by_key(|target| {
+            let dx = i64::from(target.x - i32::from(boss.x));
+            let dy = i64::from(target.y - i32::from(boss.y));
+            dx * dx + dy * dy
+        }) {
+            gear::lock_lane(arena, nearest.x);
+        }
+        return;
+    }
+    if offset != gear::IMPACT { return; }
+    let lane = gear::lane(arena);
+    let mut i = 0;
+    while i < *live_n {
+        let target = live[i];
+        let hit = if weapon == gear::SAW {
+            gear::saw_hits(lane, target.x - i32::from(boss.x), target.y - i32::from(boss.y))
+        } else {
+            target.x >= lane * SLAM_LANE_W && target.x < (lane + 1) * SLAM_LANE_W
+        };
+        if hit {
+            if weapon == gear::HARPOON {
+                let slot = &mut players.slots[target.seat as usize];
+                if !super::raid::guard_hit(slot) {
+                    super::player::pull_north(slot);
+                    live[i].y = i32::from(slot.y);
+                }
+            }
+            if damage_seat(players, live, live_n, i, damage) { continue; }
+        }
+        i += 1;
+    }
+}
+
 /// The whole game loop, as pure state transition — no accounts, no CPI, no clock.
 ///
 /// Split out from [`process`] so it can be run against plain structs in a unit test.
@@ -762,8 +808,15 @@ fn step(arena: &mut Arena, boss: &mut Boss, players: &mut Players) {
     // see [`slam_lane`]. Resolved after the bullets so a player who was already killed
     // this tick is not killed twice, and before the alive count so the wipe check below
     // sees a slam death exactly as it sees a bullet death.
-    if let Some(lane) = slam_lane(&arena.affix_seed, tick, boss) {
-        strike_lane(lane, players, &mut live, &mut live_n, per_slam);
+    let elapsed = gear::elapsed(arena);
+    if let Some(t) = elapsed {
+        step_gear(arena, boss, players, &mut live, &mut live_n, t, per_slam);
+    }
+    // A normal slam needs its full telegraph after the opening shot.
+    if elapsed.is_none_or(|t| t >= gear::OPENING + SLAM_TELEGRAPH_TICKS) {
+        if let Some(lane) = slam_lane(&arena.affix_seed, tick, boss) {
+            strike_lane(lane, players, &mut live, &mut live_n, per_slam);
+        }
     }
 
     for target in live.iter().take(live_n) {
@@ -810,7 +863,19 @@ fn step(arena: &mut Arena, boss: &mut Boss, players: &mut Players) {
     // the line would snap a wind-up mid-draw. So the volley that fires after the line is
     // crossed already carries the extra bullet, and the reload it sets is the first
     // furious one.
-    if boss.attack_timer > 0 {
+    if elapsed.is_some_and(|t| t <= gear::OPENING) {
+        boss.attack_timer = VOLLEY_INTERVAL_TICKS;
+        if elapsed == Some(gear::OPENING) && live_n > 0 {
+            // The first shot follows the exact centerline shown during the opening.
+            if let Some(bullet) = arena.bullets.iter_mut().find(|b| b.active != BULLET_ACTIVE) {
+                bullet.x = boss.x.saturating_add(crate::hitboxes::CORE_X as i16);
+                bullet.y = boss.y.saturating_add(crate::hitboxes::CORE_Y as i16);
+                bullet.dx = 0;
+                bullet.dy = BULLET_SPEED as i8;
+                bullet.active = BULLET_ACTIVE;
+            }
+        }
+    } else if boss.attack_timer > 0 {
         boss.attack_timer -= 1;
     } else {
         let furious = boss.is_furious(arena.raid_size, arena.difficulty);
@@ -1151,8 +1216,9 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView]) -> ProgramRes
     // beyond the clock, and the crank keeps firing harmlessly through them — cancelling
     // the task is the settle path's job, from outside, because a crank cannot cancel
     // itself any more than it can re-arm itself.
-    arena.raid_combat_version = 1;
-    if !heartbeat(arena) {
+    arena.raid_combat_version = arena.raid_combat_version.max(1);
+    let fighting = heartbeat(arena);
+    if !fighting && !crate::ossuary::exploring(arena) {
         return Ok(());
     }
 
@@ -1212,7 +1278,11 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView]) -> ProgramRes
         return Ok(());
     }
 
-    step(arena, boss, players);
+    if fighting {
+        step(arena, boss, players);
+    } else {
+        crate::ossuary::tick(arena, players);
+    }
 
     Ok(())
 }
@@ -1267,6 +1337,94 @@ mod tests {
         slot.hp = 100;
         slot.hp_max = 100;
         slot.session_pubkey = [1u8; 32];
+    }
+
+    #[test]
+    fn v2_opens_with_a_full_warning_before_its_first_projectile() {
+        let (mut arena, mut boss, mut players) = fight();
+        arena.phase = PHASE_MUSTERING;
+        arena.raid_combat_version = gear::VERSION;
+        arena.difficulty = TIER_HARD;
+        arena.fight_at_tick = SLAM_PERIOD_TICKS - 5;
+        seat_in_arena(&mut players, 0, 512, 480);
+        boss.attack_timer = 0;
+        while arena.tick < arena.fight_at_tick || arena.phase == PHASE_MUSTERING {
+            tick_once(&mut arena, &mut boss, &mut players);
+        }
+        assert_eq!(gear::elapsed(&arena), Some(0));
+        for t in 1..gear::OPENING {
+            tick_once(&mut arena, &mut boss, &mut players);
+            assert_eq!(gear::elapsed(&arena), Some(t));
+            assert_eq!(players.slots[0].hp, 100);
+            assert!(arena.bullets.iter().all(|b| b.active == BULLET_FREE));
+        }
+        tick_once(&mut arena, &mut boss, &mut players);
+        let bolt = &arena.bullets[0];
+        assert_eq!((bolt.active, bolt.dx, bolt.dy), (BULLET_ACTIVE, 0, BULLET_SPEED as i8));
+        assert_eq!((bolt.x, bolt.y), (boss.x - 15, boss.y - 108));
+        assert_eq!(gear::hp(&arena, gear::SAW), 480);
+        assert_eq!(gear::hp(&arena, gear::HARPOON), 360);
+    }
+
+    #[test]
+    fn saw_sector_honors_its_frozen_side_and_radial_limits() {
+        let (mut arena, mut boss, mut players) = fight();
+        arena.raid_combat_version = gear::VERSION;
+        arena.difficulty = crate::state::TIER_MEDIUM;
+        gear::equip(&mut arena);
+        assert_eq!(gear::live_mask(&arena), 1);
+        (boss.x, boss.y) = map::BOSS_SPAWN;
+        let positions = [(-110, 30), (110, 30), (-30, 32), (-260, 40)];
+        let mut live = [Target { seat: 0, x: 0, y: 0 }; MAX_SEATS];
+        let mut n = positions.len();
+        for (i, (dx, dy)) in positions.into_iter().enumerate() {
+            let (x, y) = (boss.x + dx, boss.y + dy);
+            seat_in_arena(&mut players, i, x, y);
+            live[i] = Target { seat: i as u8, x: x.into(), y: y.into() };
+        }
+        step_gear(&mut arena, &boss, &mut players, &mut live, &mut n, gear::FIRST_SPECIAL, 15);
+        assert!(gear::lane(&arena) < 4);
+        step_gear(&mut arena, &boss, &mut players, &mut live, &mut n, gear::FIRST_SPECIAL + gear::IMPACT, 15);
+        assert_eq!([players.slots[0].hp, players.slots[1].hp, players.slots[2].hp, players.slots[3].hp], [85, 100, 100, 100]);
+        step_gear(&mut arena, &boss, &mut players, &mut live, &mut n, gear::FIRST_SPECIAL + gear::PERIOD, 15);
+        assert!(gear::lane(&arena) < 4);
+        gear::damage(&mut arena, gear::SAW, u16::MAX);
+        step_gear(&mut arena, &boss, &mut players, &mut live, &mut n, gear::FIRST_SPECIAL + gear::PERIOD + gear::IMPACT, 15);
+        assert_eq!(players.slots[0].hp, 85);
+    }
+
+    #[test]
+    fn harpoon_pull_obeys_dodge_terrain_and_recovery() {
+        let (mut arena, mut boss, mut players) = fight();
+        arena.raid_combat_version = gear::VERSION;
+        arena.difficulty = TIER_HARD;
+        gear::equip(&mut arena);
+        (boss.x, boss.y) = map::BOSS_SPAWN;
+        let mut live = [Target { seat: 0, x: 0, y: 0 }; MAX_SEATS];
+        let mut n = 3;
+        for (i, x) in [520, 536, 360].into_iter().enumerate() {
+            seat_in_arena(&mut players, i, x, 520);
+            live[i] = Target { seat: i as u8, x: x.into(), y: 520 };
+        }
+        players.slots[1].dodge_state = 18;
+        let start = gear::FIRST_SPECIAL + gear::PERIOD;
+        for elapsed in start..start + gear::PERIOD {
+            step_gear(&mut arena, &boss, &mut players, &mut live, &mut n, elapsed, 20);
+        }
+        assert_eq!(gear::lane(&arena), 4);
+        assert_eq!((players.slots[0].hp, players.slots[0].y), (80, 472));
+        assert_eq!((players.slots[1].hp, players.slots[1].y), (100, 520));
+        assert_eq!((players.slots[2].hp, players.slots[2].y), (100, 520));
+
+        // Pulls stop at the boss body. The tile immediately below its feet is legal.
+        let mut slot = players.slots[0];
+        while slot.y > boss.y + 8 {
+            let y = slot.y;
+            super::super::player::pull_north(&mut slot);
+            if slot.y == y { break; }
+        }
+        assert!(!crate::body::in_body(slot.x, slot.y));
+        assert!(crate::body::in_body(slot.x, slot.y - map::TILE));
     }
 
     /// A bullet moving 42 units a tick past a 24-unit-wide player is the exact case a

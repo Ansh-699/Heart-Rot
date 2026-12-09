@@ -22,9 +22,9 @@ const GATES = [
   { name: 'Easy', position: 'West gate', art: '/dungeon/floor-1.webp', hue: '#a9ce91',
     guide: 'Take the left arch to learn the fight. Aim for the thorn clusters first. Each one you break takes a source of incoming fire off the field.' },
   { name: 'Medium', position: 'Center gate', art: '/dungeon/floor-2.webp', hue: '#ecc17c',
-    guide: 'The center arch gives the Heartrot a tougher core. Spread out across the dais, then stop long enough to charge a beam when the volleys pass.' },
+    guide: 'The chain saw sweeps a quarter of the dais. Step clear of the marked arc or shoot the saw at its mounting point to break it.' },
   { name: 'Hard', position: 'East gate', art: '/dungeon/floor-3.webp', hue: '#fa8b92',
-    guide: 'Behind the right arch, slams hit harder and the furious boss fires wider volleys. Break the shell together and focus the exposed core.' },
+    guide: 'Heartrot carries a chain saw and a harpoon. Leave the marked harpoon lane before the hook lands. Breaking either weapon stops its attacks for the rest of the raid.' },
 ] as const;
 
 type Page = 'controls' | number;
@@ -54,7 +54,7 @@ function FieldGuide({ initial, onClose }: { initial: Page; onClose: () => void }
           </div>
         ) : (
           <div className="guide-controls">
-            <p className="guide-prose">Walk north from the raid hall. The first player through a gate sets the difficulty for everyone in that fight. The south stair leads to the archery range.</p>
+            <p className="guide-prose">Walk north from the raid hall to choose a difficulty for the party. Beyond the gate, shoot both chain locks from the south bank of the Flooded Ossuary. Cross the lowered bridge to wake Heartrot. The south stair in the hall leads to the practice range.</p>
             <dl>{[['Move', 'WASD / Arrows'], ['Fire bow', 'Tap Space'], ['Charge beam', 'Hold still + release Space'], ['Dodge', 'Shift'], ['Heartburst', 'Q at full charge'], ['Transaction log', 'Backtick']].map(([action, key]) =>
               <div key={action}><dt>{action}</dt><dd><kbd>{key}</kbd></dd></div>)}</dl>
             <p className="guide-note">On touchscreens, drag on the left to move and hold on the right to draw. In raids with Dodge and Heartburst on the action bar, land hits or dodge a hit at the last moment to charge your burst.</p>

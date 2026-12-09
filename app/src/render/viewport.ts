@@ -69,7 +69,7 @@ export interface ViewRect {
 }
 
 /** Which room is on screen. Owned by `Passage.tsx`, not read from `slot.zone` directly. */
-export type Room = 'lobby' | 'arena';
+export type Room = 'lobby' | 'ossuary' | 'arena';
 
 /**
  * Masonry above the drawn lobby floor and floor below it, in units.
@@ -136,9 +136,12 @@ export const VIEW_ARENA: ViewRect = {
   h: ROOM_H,
 };
 
+export const VIEW_OSSUARY: ViewRect = { x: 0, y: 0, w: 1024, h: 1024 * 2 / 3 };
+
 export const VIEWS: Readonly<Record<Room, ViewRect>> = {
   lobby: VIEW_LOBBY,
   arena: VIEW_ARENA,
+  ossuary: VIEW_OSSUARY,
 };
 
 /**
@@ -175,6 +178,7 @@ export const KEEP: Readonly<Record<Room, ViewRect>> = {
     h: LOBBY_BOT + 1 + MAP_TILE + LOBBY_SILL - (LOBBY_TOP - LOBBY_HERO),
   },
   arena: VIEW_ARENA,
+  ossuary: VIEW_OSSUARY,
 };
 
 /**
@@ -237,7 +241,7 @@ export function fitViewBox(room: Room, stageW: number, stageH: number, chamber?:
   const w = h * a;
   return {
     x: clamp(v.x + v.w / 2 - w / 2, k.x + k.w - w, k.x),
-    y: chamber || portraitLobby ? v.y + (v.h - h) / 2 : clamp(v.y + v.h - h, k.y + k.h - h, k.y),
+    y: chamber || a < 1 || room === 'ossuary' ? v.y + (v.h - h) / 2 : clamp(v.y + v.h - h, k.y + k.h - h, k.y),
     w,
     h,
     scale: stageW / w,
@@ -294,6 +298,7 @@ export function useViewport(
       if (!(width >= 1) || !(height >= 1)) return;
       const b = fitViewBox(room, width, height, chamber);
       box.toggleAttribute('data-portrait-lobby', b.portraitLobby);
+      box.toggleAttribute('data-portrait-arena', room === 'arena' && width < height);
       if (b.portraitLobby) box.style.setProperty('--hall-height', `${VIEW_LOBBY.h * b.scale}px`);
       el.setAttribute('viewBox', `${b.x} ${b.y} ${b.w} ${b.h}`);
       el.style.setProperty('--vp-scale', String(b.scale));
@@ -347,6 +352,10 @@ if (import.meta.env.DEV) {
   ok(phone.portraitLobby && phone.y + phone.h / 2 === VIEW_LOBBY.y + VIEW_LOBBY.h / 2,
     'the portrait hall sits between the HUD and the touch controls');
 
+  const phonePit = fitViewBox('arena', 390, 844);
+  ok(phonePit.y + phonePit.h / 2 === VIEW_ARENA.y + VIEW_ARENA.h / 2,
+    'the portrait pit sits between the health bars and the touch controls');
+
   // THE BOSS IS INSIDE ITS OWN FRAME. The sweep below walks PLAYER stands, and the boss is
   // not one, so nothing anywhere proved the creature fits — `gen_map.validate()` cannot see
   // it either, and passes maps that cut the crown off. The pit can only grow downward, and
@@ -382,7 +391,7 @@ if (import.meta.env.DEV) {
   // The movement box the chain clamps into, from `player.rs::zone_bounds`: a raider is
   // held in PIT_TOP..=PIT_BOT, everyone else in PIT_BOT + 1..=MAP_MAX_XY. Anything else is
   // unreachable, so framing it would be framing empty stone.
-  const ROOM_Y: Readonly<Record<Room, readonly [number, number]>> = {
+  const ROOM_Y: Readonly<Record<'arena' | 'lobby', readonly [number, number]>> = {
     arena: [PIT_TOP, PIT_BOT],
     lobby: [PIT_BOT + 1, MAP_MAX_XY],
   };

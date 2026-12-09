@@ -366,7 +366,7 @@ struct Beam {
 
 // The mask is a `u16` because nine parts fit in one and `Boss.parts` is sized by the
 // same constant; a tenth limb past sixteen would silently drop off the beam.
-const _: () = assert!(N_PARTS <= u16::BITS as usize);
+const _: () = assert!(N_PARTS + crate::gear::HITBOXES.len() <= u16::BITS as usize);
 
 impl Beam {
     /// A first-hit ray's collection: what it stopped on, or nothing.
@@ -432,6 +432,7 @@ fn walk_ray(
     dx: i8,
     dy: i8,
     boss: &Boss,
+    gear_mask: u8,
     mut hit: impl FnMut(Hit) -> bool,
 ) {
     let Some((ux, uy)) = unit_q12(dx, dy) else {
@@ -455,6 +456,14 @@ fn walk_ray(
 
         let (local_x, local_y) = (x - boss_x, y - boss_y);
 
+        if gear_mask != 0 {
+            for (gear, rect) in crate::gear::HITBOXES.iter().enumerate() {
+                if gear_mask & (1 << gear) != 0 && rect.contains(local_x, local_y)
+                    && !hit(Hit::Part(N_PARTS + gear)) {
+                    return;
+                }
+            }
+        }
         // The gate. Everything below it is the expensive part of the shot.
         if !SHELL_AABB.contains(local_x, local_y) {
             continue;
@@ -475,9 +484,9 @@ fn walk_ray(
 
 /// The tap and the charged shot: first hit wins. `None` is a miss — cover, the map edge,
 /// or the empty air behind the creature.
-fn raycast(from_x: i16, from_y: i16, dx: i8, dy: i8, boss: &Boss) -> Option<Hit> {
+fn raycast(from_x: i16, from_y: i16, dx: i8, dy: i8, boss: &Boss, gear_mask: u8) -> Option<Hit> {
     let mut first = None;
-    walk_ray(from_x, from_y, dx, dy, boss, |hit| {
+    walk_ray(from_x, from_y, dx, dy, boss, gear_mask, |hit| {
         first = Some(hit);
         false
     });
@@ -488,9 +497,9 @@ fn raycast(from_x: i16, from_y: i16, dx: i8, dy: i8, boss: &Boss) -> Option<Hit>
 /// box, and the core if any sample fell inside the circle — behind a part or not, because
 /// the beam does not stop at the part. Whether the core then *takes* it is [`fire`]'s
 /// vent rule, judged after the parts on this same beam have been damaged.
-fn raycast_beam(from_x: i16, from_y: i16, dx: i8, dy: i8, boss: &Boss) -> Beam {
+fn raycast_beam(from_x: i16, from_y: i16, dx: i8, dy: i8, boss: &Boss, gear_mask: u8) -> Beam {
     let mut beam = Beam::default();
-    walk_ray(from_x, from_y, dx, dy, boss, |hit| {
+    walk_ray(from_x, from_y, dx, dy, boss, gear_mask, |hit| {
         match hit {
             Hit::Part(index) => beam.parts |= 1 << index,
             Hit::Core => beam.core = true,
@@ -621,6 +630,11 @@ fn fire(
     // to lower its bows. It leaves before anything that needs a boss. A seat already through
     // the gate is refused below outside a fight, so the muster's weapons-down rule is
     // unchanged for everyone in the pit.
+    if slot.zone == crate::state::ZONE_OSSUARY && arena.raid_combat_version >= 2 && arena.phase == crate::state::PHASE_MUSTERING {
+        practice(slot, facing, dx, dy, tier, slot_now)?;
+        crate::ossuary::shoot_lock(arena, slot.x, slot.y, dx, dy);
+        return Ok(());
+    }
     if slot.zone == ZONE_LOBBY || slot.zone == ZONE_RANGE {
         return practice(slot, facing, dx, dy, tier, slot_now);
     }
@@ -688,15 +702,21 @@ fn fire(
 
     // A miss collects nothing and the cooldown above was already spent — that is
     // deliberate. A tap or a charged shot collects its first hit; a super, the line.
+    let gear_mask = crate::gear::live_mask(arena);
     let beam = match tier {
-        Tier::Super => raycast_beam(slot.x, slot.y, dx, dy, boss),
-        Tier::Plain | Tier::Charged => Beam::first(raycast(slot.x, slot.y, dx, dy, boss)),
+        Tier::Super => raycast_beam(slot.x, slot.y, dx, dy, boss, gear_mask),
+        Tier::Plain | Tier::Charged => Beam::first(raycast(slot.x, slot.y, dx, dy, boss, gear_mask)),
     };
 
     let mut dealt = 0u32;
     for (index, part) in boss.parts.iter_mut().enumerate() {
         if beam.parts & (1 << index) != 0 {
             dealt += drain(part, damage) as u32;
+        }
+    }
+    for gear in 0..crate::gear::HITBOXES.len() {
+        if beam.parts & (1 << (N_PARTS + gear)) != 0 {
+            dealt += u32::from(crate::gear::damage(arena, gear, damage));
         }
     }
     // On the same line that changed a part, and *before* the core is judged: a super that
@@ -817,7 +837,7 @@ fn practice(
     // pit during `MUSTERING` reaches here and is refused exactly as it was before. The
     // waiting area and the range down its stairs are the two rooms with straw to shoot at;
     // the other side rooms keep their weapons down.
-    if slot.zone != ZONE_LOBBY && slot.zone != ZONE_RANGE {
+    if !matches!(slot.zone, ZONE_LOBBY | ZONE_RANGE | crate::state::ZONE_OSSUARY) {
         return Err(HeartrotError::WrongZone.into());
     }
     let class = class_of(slot);
@@ -958,6 +978,33 @@ mod tests {
     };
     use bytemuck::Zeroable;
 
+    #[test]
+    fn ossuary_fire_stamps_real_shots_without_awarding_boss_damage() {
+        let mut arena = Arena::zeroed();
+        arena.phase = crate::state::PHASE_MUSTERING;
+        arena.raid_combat_version = 2;
+        let mut boss = Boss::zeroed();
+        boss.core_hp = 123;
+        let mut slot = PlayerSlot::zeroed();
+        slot.zone = crate::state::ZONE_OSSUARY;
+        slot.hp = 150;
+        slot.x = 92;
+        slot.y = 432;
+        fire(&mut arena, &mut boss, &mut slot, 0, 127, Tier::Plain, 4_000).unwrap();
+        assert_eq!(crate::ossuary::locks(&arena), 0);
+        assert!(fire(&mut arena, &mut boss, &mut slot, 0, -127, Tier::Plain, 4_000).is_err());
+        fire(&mut arena, &mut boss, &mut slot, 0, -127, Tier::Plain, 4_100).unwrap();
+        assert_eq!(crate::ossuary::locks(&arena), 1);
+        assert_eq!((boss.core_hp, slot.damage_dealt, slot.raid_charge), (123, 0, 0));
+        slot.zone = ZONE_ARENA;
+        slot.x = 930;
+        assert!(fire(&mut arena, &mut boss, &mut slot, 0, -127, Tier::Plain, 4_200).is_err());
+        slot.zone = crate::state::ZONE_OSSUARY;
+        arena.raid_combat_version = 1;
+        assert!(fire(&mut arena, &mut boss, &mut slot, 0, -127, Tier::Plain, 4_200).is_err());
+        assert_eq!(crate::ossuary::locks(&arena), 1);
+    }
+
     fn boss_at(x: i16, y: i16) -> Boss {
         let mut boss = Boss::zeroed();
         boss.x = x;
@@ -1029,13 +1076,13 @@ mod tests {
                 }
                 let (dx, dy) = aim_at(core.0 - x, core.1 - y);
                 let mut probe = boss;
-                match raycast(x as i16, y as i16, dx, dy, &probe) {
+                match raycast(x as i16, y as i16, dx, dy, &probe, 0) {
                     None => walled_out += 1,
                     Some(Hit::Part(p)) if found.is_none() => {
                         // Keep it only if stripping that one limb opens the lane behind
                         // it, which is what the vent tests need.
                         probe.parts[p] = 0;
-                        if raycast(x as i16, y as i16, dx, dy, &probe) == Some(Hit::Core) {
+                        if raycast(x as i16, y as i16, dx, dy, &probe, 0) == Some(Hit::Core) {
                             found = Some(((x as i16, y as i16), (dx, dy), p));
                         }
                     }
@@ -1125,12 +1172,57 @@ mod tests {
     /// The whole attack is this function: if it picks the wrong box, or keeps a
     /// destroyed part solid, the game is wrong in a way no account check would catch.
     #[test]
+    fn each_weapon_can_be_destroyed_from_a_walkable_tile_with_actual_shots() {
+        for (weapon, rect) in crate::gear::HITBOXES.iter().enumerate() {
+            let mut arena = arena_fighting();
+            arena.raid_combat_version = crate::gear::VERSION;
+            arena.difficulty = crate::state::TIER_HARD;
+            crate::gear::equip(&mut arena);
+            let mut boss = standing_boss();
+            let mut slot = PlayerSlot::zeroed();
+            slot.zone = ZONE_ARENA;
+            slot.hp = 100;
+            let cx = i32::from(boss.x) + rect.x + rect.w / 2;
+            let cy = i32::from(boss.y) + rect.y + rect.h / 2;
+            let mask = crate::gear::live_mask(&arena);
+            let aim = 'found: {
+                for (ty, row) in crate::map::DAIS.iter().enumerate() {
+                    for tx in 0..MAP_TILES {
+                        let (x, y) = (tx as i16 * TILE + 8, ty as i16 * TILE + 8);
+                        if (row >> tx) & 1 == 0 || crate::body::in_body(x, y) || y < boss.y { continue; }
+                        let (dx, dy) = aim_at(cx - i32::from(x), cy - i32::from(y));
+                        if raycast(x, y, dx, dy, &boss, mask) == Some(Hit::Part(N_PARTS + weapon)) {
+                            slot.x = x;
+                            slot.y = y;
+                            break 'found (dx, dy);
+                        }
+                    }
+                }
+                panic!("no legal line of fire for equipment {weapon}")
+            };
+            let hp = crate::gear::hp(&arena, weapon);
+            // The piercing super counts a weapon once even across multiple ray samples.
+            arena.tick = 100;
+            fire(&mut arena, &mut boss, &mut slot, aim.0, aim.1, Tier::Super, u32::MAX).unwrap();
+            assert_eq!(crate::gear::hp(&arena, weapon), hp - Tier::Super.damage(0));
+            let before = slot.damage_dealt;
+            let remaining = crate::gear::hp(&arena, weapon);
+            while crate::gear::hp(&arena, weapon) > 0 {
+                arena.tick += CLASS_COOLDOWN[0] + 1;
+                fire(&mut arena, &mut boss, &mut slot, aim.0, aim.1, Tier::Plain, 0).unwrap();
+            }
+            assert_eq!(slot.damage_dealt - before, u32::from(remaining));
+            assert_eq!(crate::gear::live_mask(&arena) & (1 << weapon), 0);
+        }
+    }
+
+    #[test]
     fn a_shot_hits_the_first_live_part_and_a_destroyed_one_is_transparent() {
         let s = survey();
         let mut boss = standing_boss();
 
         assert_eq!(
-            raycast(s.stand.0, s.stand.1, s.aim.0, s.aim.1, &boss),
+            raycast(s.stand.0, s.stand.1, s.aim.0, s.aim.1, &boss, 0),
             Some(Hit::Part(s.blocker)),
         );
 
@@ -1138,7 +1230,7 @@ mod tests {
         // the geometry, with no "exposed" flag anywhere.
         boss.parts[s.blocker] = 0;
         assert_eq!(
-            raycast(s.stand.0, s.stand.1, s.aim.0, s.aim.1, &boss),
+            raycast(s.stand.0, s.stand.1, s.aim.0, s.aim.1, &boss, 0),
             Some(Hit::Core),
         );
     }
@@ -1151,7 +1243,7 @@ mod tests {
         let boss = standing_boss();
         // `aim_at` never produces -128, so negating is safe.
         assert_eq!(
-            raycast(s.stand.0, s.stand.1, -s.aim.0, -s.aim.1, &boss),
+            raycast(s.stand.0, s.stand.1, -s.aim.0, -s.aim.1, &boss, 0),
             None,
         );
     }
@@ -1173,7 +1265,7 @@ mod tests {
         );
 
         // A ray fired at the map edge dies there rather than sampling negative space.
-        assert_eq!(raycast(8, 8, -127, 0, &standing_boss()), None);
+        assert_eq!(raycast(8, 8, -127, 0, &standing_boss(), 0), None);
 
         // And cover is not theoretical: some floor of this arena cannot see the vent.
         assert!(
@@ -1267,7 +1359,7 @@ mod tests {
         recompute_vent(&mut boss, arena.raid_size, arena.difficulty);
         assert_eq!(boss.vent_open, 0);
         assert_eq!(
-            raycast(slot.x, slot.y, s.aim.0, s.aim.1, &boss),
+            raycast(slot.x, slot.y, s.aim.0, s.aim.1, &boss, 0),
             Some(Hit::Core),
         );
 
@@ -1359,7 +1451,7 @@ mod tests {
         let boss = standing_boss();
         // The zero vector is the one illegal aim, and it is refused before the ray.
         assert_eq!(unit_q12(0, 0), None);
-        assert_eq!(raycast(512, 512, 0, 0, &boss), None);
+        assert_eq!(raycast(512, 512, 0, 0, &boss, 0), None);
 
         // Resolution is a property of the normaliser, so it is measured there: for each
         // of 3,600 angles, the Q12 unit vector must point within 1.0 degrees of it.
@@ -1813,7 +1905,7 @@ mod tests {
 
         // Exactly the hold: 100 into every live part on the lane — the survey's blocker
         // first, and whatever the beam finds behind it, once each — and bit 4 alone.
-        let on_line = raycast_beam(slot.x, slot.y, s.aim.0, s.aim.1, &boss).parts.count_ones();
+        let on_line = raycast_beam(slot.x, slot.y, s.aim.0, s.aim.1, &boss, 0).parts.count_ones();
         fire(&mut arena, &mut boss, &mut slot, s.aim.0, s.aim.1, Tier::Super, 5_000 + SUPER_SLOTS)
             .expect("super");
         assert_eq!(super_damage(CLASS_ARCHER as u8), 100);
@@ -1858,7 +1950,7 @@ mod tests {
                 }
                 for &(gx, gy) in &targets {
                     let (dx, dy) = aim_at(gx - x, gy - y);
-                    let beam = raycast_beam(x as i16, y as i16, dx, dy, &boss);
+                    let beam = raycast_beam(x as i16, y as i16, dx, dy, &boss, 0);
                     if beam.core && beam.parts.count_ones() >= 2 {
                         return ((x as i16, y as i16), (dx, dy), beam);
                     }
