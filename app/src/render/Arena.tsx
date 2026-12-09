@@ -118,7 +118,7 @@ import {
 
 import { useSeatInterpolation, type PredictedSelf, type Predictor } from '../net/predict';
 import { BOSS_ARENA, RAID_BACKDROPS } from './BossArena';
-import { Boss } from './Boss';
+import { animateBossImpact, Boss, bossImpact } from './Boss';
 import { Knight, knightDrawOrder } from './Knight';
 import { FIRE_DEFS, FIRE_PILLAR, FIRE_RING } from './fire.gen';
 import { ORDNANCE_DEFS, ORD_BULLET, ORD_BURST, ORD_THORN } from './ordnance.gen';
@@ -775,35 +775,7 @@ export function Arena({
   // The four muzzle bursts, one strip per thorn, indexed like `MUZZLES`.
   const burstNodes = useRef<(SVGUseElement | null)[]>([]);
   useEffect(() => {
-    const prev = bullets.current;
-    const next = arena.bullets;
-    // A volley leaves the pool as slots turning free→active AT a muzzle: `spawn_volley`
-    // writes the muzzle's own point into `x`/`y`, and the bullet does not move until the
-    // next tick. That edge plays the thorn's burst and the `volley` cue — once per muzzle
-    // per tick however many bullets it fired — and it is taken on VALUES rather than on
-    // the array: every delivery decodes into a fresh object, the Magic Router delivers
-    // each one twice, and identical bytes have no edge in them. A slot reused inside one
-    // missed notification (active before, at another point) counts as an edge too.
-    if (prev !== next) {
-      let fired = 0;
-      for (let slot = 0; slot < next.length; slot++) {
-        const b = next[slot]!;
-        const was = prev[slot];
-        if (b.active === 0 || (was !== undefined && was.active !== 0 && was.x === b.x && was.y === b.y)) continue;
-        for (const [i, m] of MUZZLES.entries()) {
-          if (b.x === boss.x + m.x && b.y === boss.y + m.y) fired |= 1 << i;
-        }
-      }
-      if (fired !== 0) {
-        play('volley');
-        if (!reduced) {
-          for (const [i, el] of burstNodes.current.entries()) {
-            if (el !== null && (fired & (1 << i)) !== 0) el.animate(BURST_KEYFRAMES, BURST_TIMING);
-          }
-        }
-      }
-    }
-    bullets.current = next;
+    bullets.current = arena.bullets;
     pace.current = tickMs;
   });
   // `hitStop` and `shake` see the root and the motion preference only while an `Arena`
@@ -954,32 +926,36 @@ export function Arena({
   // out of its centre — both full on the landing tick.
   useSeeked(slamRef, SLAM_KEYFRAMES, windupMs, slamElapsed);
   useSeekedAll(slamFills, RING_KEYFRAMES, windupMs, slamElapsed);
-  // The slam's two cues, off the same derivation the lane is drawn from: the warn when a
-  // wind-up appears, the impact when it resolves. Nothing is DRAWN on the landing: the
-  // fire is the telegraph and it goes out on the tick the hand comes down — a burst or a
-  // shake there was "a flick after the fire" the owner had removed. Room B only, like the
-  // lane, and the first render starts with nothing winding up, so a mount plays nothing.
-  const slamming = shown === 'arena' && slam !== null;
-  const slamHeard = useRef(false);
-  const slamLaneLast = useRef(0);
-  if (slam !== null) slamLaneLast.current = slam.lane;
-  // The eruption: the fire itself, on the lane the wind-up was last drawn over, for
-  // `ERUPT_MS` from the landing tick. State rather than a pooled node because the geyser
-  // is two hundred nodes of CSS loops, and mounting them only for the second they burn is
-  // what keeps a quiet floor quiet. Keyed on the landing so two slams a lane apart are two
-  // fires. `play('slam')` lands on the same edge. The key is PREFIXED: the kill's group
-  // beside it is keyed on the same clock, and two siblings with the same number for a key
-  // (a slam landing on the tick the boss dies) made React add a group a render and remove
-  // none.
-  const [erupt, setErupt] = useState<{ lane: number; key: number } | null>(null);
+  const rig = useRef<SVGGElement | null>(null);
+  const observed = useRef<{ arena: ArenaAccount; lane: number | null; generation: string } | null>(null);
+  const [erupt, setErupt] = useState<{ lane: number; key: number; generation: string } | null>(null);
   useEffect(() => {
-    if (slamming) play('slamWarn');
-    else if (slamHeard.current) {
-      play('slam');
-      setErupt({ lane: slamLaneLast.current, key: Date.now() });
+    const before = observed.current;
+    const lane = slam?.lane ?? null;
+    if (shown !== 'arena') {
+      observed.current = null;
+      if (before) setErupt(null);
+      return;
     }
-    slamHeard.current = slamming;
-  }, [slamming]);
+    observed.current = { arena, lane, generation: bossGeneration };
+    if (!before || before.generation !== bossGeneration) return;
+    if (before.lane === null && lane !== null) play('slamWarn');
+    const impact = bossImpact(before.arena, before.lane, arena, boss);
+    if (impact.lane === null && impact.thorns === 0) return;
+    if (impact.lane !== null) {
+      play('slam');
+      setErupt({ lane: impact.lane, key: arena.tick, generation: bossGeneration });
+    }
+    if (impact.thorns !== 0) {
+      play('volley');
+      if (!reduced) {
+        for (const [i, m] of MUZZLES.entries()) {
+          if (impact.thorns & (1 << m.part)) burstNodes.current[i]?.animate(BURST_KEYFRAMES, BURST_TIMING);
+        }
+      }
+    }
+    if (!reduced && rig.current) animateBossImpact(rig.current, boss, impact);
+  }, [arena, boss, bossGeneration, reduced, shown, slam?.lane]);
   useEffect(() => {
     if (erupt === null) return;
     const id = window.setTimeout(() => setErupt(null), ERUPT_MS);
@@ -1255,7 +1231,7 @@ export function Arena({
               business in a room the pit is not in: `VIEW_LOBBY` overlaps the creature's
               lower body, so drawing it there would put a claw through room A's masonry. */}
           {shown === 'arena' && (
-            <g clipPath="url(#heartrot-boss-clip)">
+            <g ref={rig} clipPath="url(#heartrot-boss-clip)">
               <Boss key={bossGeneration} boss={boss} arena={arena} slamLane={slam?.lane ?? null} aimingVolley={volley !== null} />
             </g>
           )}
@@ -1277,7 +1253,7 @@ export function Arena({
               <HellLane lane={slam.lane} stage="warn" fills={slamFills} reduced={reduced} />
             </g>
           )}
-          {shown === 'arena' && erupt !== null && (
+          {shown === 'arena' && arena.phase === PHASE_FIGHTING && erupt?.generation === bossGeneration && (
             <g key={`erupt-${erupt.key}`} className="hr-hell" aria-hidden="true">
               <HellLane lane={erupt.lane} stage="erupt" reduced={reduced} />
             </g>

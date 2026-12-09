@@ -9,7 +9,8 @@ assets/rooms/{lobby,arena}.png  --gen_rooms.py-->  app/src/render/rooms/*.png, r
                                                    assets/map/arena.json (the grid),
                                                    docs/art/rooms/overlay-*.png
 assets/map/arena.json           --gen_map.py---->  programs/heartrot/src/map.rs, packages/client/src/map.ts
-assets/rooms/arena.png          --gen_boss.py--->  assets/sprites/boss_parts.png, hitboxes.json, app/src/render/boss.gen.ts
+assets/rooms/arena.png + assets/sprites/reliquary.webp
+                                --gen_boss.py--->  assets/sprites/boss_parts.webp, hitboxes.json, app/src/render/boss.gen.ts
 assets/sprites/hitboxes.json    --gen_hitboxes.py-> programs/heartrot/src/hitboxes.rs, packages/client/src/hitboxes.ts
 archer_sheet.py (parts)         --gen_knights.py-> app/src/render/archer.png, knights.gen.ts
 (procedural)                    --gen_ordnance.py-> app/src/render/ordnance.png, ordnance.gen.ts
@@ -25,9 +26,9 @@ documentation; the one-line summaries:
   painted floor rect / platform ellipse / stairs (walkable == painted floor, by
   construction), and emits the world transforms `rooms.gen.ts` renders with.
 - `gen_map.py` — the grid to the chain's bitboard and its client mirror.
-- `gen_boss.py` — hand-authored part polygons over the painted demon, cut at
-  `rooms.arena.boss_crop_px` (which it derives itself and asserts against). Lossless:
-  the recomposed atlas equals the crop inside the body outline.
+- `gen_boss.py` derives the gameplay bounds from the reference arena and packs the registered
+  boss painting at its native density. It checks all four thorn muzzles and reassembles the
+  live cells to verify every visible pixel. The lower atlas contains the charred parts.
 - `gen_hitboxes.py` — part boxes in arena units at `--scale`, the muzzles, the core circle;
   sweeps every pit stand to prove every part and the vent are reachable on the current map.
 - `gen_knights.py` / `archer_sheet.py` — the archer paper-doll: 10 poses × 5 authored

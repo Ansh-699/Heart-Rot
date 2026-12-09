@@ -136,10 +136,7 @@ if (import.meta.env.DEV) {
     }
   }
 
-  // THE ONE THAT MATTERS. `Boss.tsx` draws the atlas at `BOSS_SPAWN + BOSS_ANCHOR`;
-  // `gen_boss.py` cut the atlas out of the painting at `BOSS_CROP`, and `gen_rooms.py`
-  // painted the demon out inside that same cut. Equal, or the rig sits beside its own
-  // hole and every limb wears a rim of cloned floor.
+  // The independently painted rig and the reference arena share one world origin.
   const rigX = BOSS_SPAWN[0] + BOSS_ANCHOR_X;
   const rigY = BOSS_SPAWN[1] + BOSS_ANCHOR_Y;
   ok(

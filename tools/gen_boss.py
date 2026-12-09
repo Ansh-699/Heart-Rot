@@ -1,56 +1,14 @@
 #!/usr/bin/env python3
-"""The boss, cut out of the arena painting so the live rig sits on the paint pixel-exact.
+"""Pack the Heartrot painting into its articulated raid sprite.
 
-    python3 tools/gen_boss.py                 # rewrites the three outputs below
-    python3 tools/gen_boss.py --check         # exit non-zero if any of them is stale
-    python3 tools/gen_boss.py --preview out.png   # the parts tinted over the crop, for eyes
+    python3 tools/gen_boss.py              # rebuild the live and charred atlas
+    python3 tools/gen_boss.py --check      # verify atlas, render metadata and hitboxes
+    python3 tools/gen_boss.py --preview /tmp/heartrot-parts.png
 
-Inputs
-    assets/rooms/arena.png            the room painting (A1's committed source; `--src`)
-    assets/map/arena.json             `rooms.arena.boss_crop_px`, when A1 has written it
-
-Outputs (checked in, never hand-edited)
-    assets/sprites/boss_parts.png     RGBA atlas: one tight cell per part, alpha = its mask
-    assets/sprites/hitboxes.json      the schema `tools/gen_hitboxes.py` reads, unchanged
-    app/src/render/boss.gen.ts        BOSS_ATLAS, ATLAS_W/H, BOSS_PARTS, EYES_PX
-
-THE CUT
--------
-The painting is one flat image: the demon is not separable from the floor by colour (its
-r-b sits at -10 against the floor's -13; the whole picture is graded blue), so the
-partition is AUTHORED, as polygons in source pixels, and the tool does the rest:
-
-  * `BODY` is the silhouette. Outside it every pixel is transparent.
-  * `PARTS` is walked in order and the FIRST polygon containing a pixel owns it -- the
-    thorns come first because a spike's polygon overlaps the head or the hand it grows
-    from; `torso` is the catch-all and owns whatever is left of the body.
-  * A part's hitbox is the tight bounding box of the pixels it owns, so the box and the
-    art cannot disagree by construction. Its muzzle is the drawn pixel nearest its own
-    centroid: a diagonal spike's box centre is usually air.
-
-The lossless check pastes every atlas cell back at its crop position and compares the
-result with `crop AND body`, pixel for pixel. Any difference is a bug in the packer and
-the tool exits non-zero rather than shipping a rig that is not the painting.
-
-THE CROP
---------
-The canvas is centred on the painting's pixel that lands on `BOSS_SPAWN` under the room
-transform (`world = (px - 49, py - 4)` at 1122x612, the fixed contract, so PNG (561, 356)),
-and it is padded so the canvas CENTRE is that point: `gen_hitboxes.py`'s anchor is
-`-(W/2, H/2)`, so `Boss.x`/`Boss.y` is the canvas centre, and putting the centre on the
-feet line is what makes `BOSS_SPAWN + BOSS_ANCHOR` the crop's top-left in world units --
-the one identity the room renderer checks at boot. The lower half of the canvas is mostly
-below the painting's bottom edge and entirely transparent; that costs nothing, since the
-atlas holds tight cells and never the canvas.
-
-When `arena.json` carries `rooms.arena.boss_crop_px` the crop is read from there and must
-agree with this derivation; until then it is derived and printed so A1 can copy it.
-
-A source at another resolution is a drop-in: every polygon is authored at 1122 px wide and
-scaled by the source's own width, the atlas is cut at source resolution, and the hitboxes
-are emitted in 1x pixels (= arena units at `gen_hitboxes.py --scale 1`). `BOSS_PARTS.w/h`
-are world units and the atlas cell is `ATLAS_SCALE` times that, which is exactly what the
-renderer's nested `<svg viewBox>` absorbs.
+The reference arena, its crop and the polygons below define the existing gameplay
+geometry. The separate RGBA painting is registered to the same crop at a higher
+pixel density. Each destructible cell uses its original world bounds and muzzle.
+The torso owns the remaining painted pixels, including filigree around the silhouette.
 """
 from __future__ import annotations
 
@@ -61,7 +19,7 @@ import math
 import os
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REGEN = "python3 tools/gen_boss.py"
@@ -143,7 +101,7 @@ PARTS = [
 # The skull's eyes, the two bright cyan blocks the painting lights from within.
 EYES = [(540, 196), (554, 196)]
 
-# The atlas is packed on shelves no wider than this, in atlas pixels.
+# Shelf width in world units. Texture coordinates scale with the registered painting.
 SHELF_W = 512
 
 
@@ -221,81 +179,94 @@ def pack(cells):
     return pos, atlas_w, y + shelf_h
 
 
-def build(src, boss_crop_px):
-    im = Image.open(src).convert("RGBA")
-    if im.width % REF_W:
-        raise SystemExit(f"{src} is {im.width} px wide, not a whole multiple of {REF_W}")
-    k = im.width // REF_W
+def geometry(src, boss_crop_px):
+    """Derive the canonical gameplay boxes exclusively from the reference rig."""
+    with Image.open(src) as reference:
+        if reference.width % REF_W:
+            raise SystemExit(f"{src} is not a whole multiple of {REF_W} pixels wide")
+        k = reference.width // REF_W
     crop = derive_crop(k, boss_crop_px)
-    x0, y0, w, h = crop
-    # PIL pads a crop that leaves the image with transparent black, which is exactly what
-    # the canvas's lower half is.
-    rgba = np.asarray(im.crop((x0, y0, x0 + w, y0 + h)))
-    parts, body = partition(k, crop)
-
-    # Every box in 1x (world) pixels: floor the origin, ceil the far edge, so the box
-    # covers the pixels at any k. The atlas cell is the box scaled back up.
-    boxes = {}
-    for name, mask in parts:
-        tx, ty, tw, th = tight(mask)
-        bx, by = tx // k, ty // k
-        boxes[name] = (bx, by, math.ceil((tx + tw) / k) - bx, math.ceil((ty + th) / k) - by)
-
-    cells = [(boxes[n][2] * k, boxes[n][3] * k) for n, _ in parts]
-    pos, aw, ah = pack(cells)
-    atlas = np.zeros((ah, aw, 4), dtype=np.uint8)
-    for (name, mask), (ax, ay), (cw, ch) in zip(parts, pos, cells):
-        bx, by = boxes[name][0] * k, boxes[name][1] * k
-        cell = rgba[by:by + ch, bx:bx + cw].copy()
-        cell[..., 3] = np.where(mask[by:by + ch, bx:bx + cw], 255, 0)
-        cell[cell[..., 3] == 0] = 0
-        atlas[ay:ay + ch, ax:ax + cw] = cell
-
-    # THE LOSSLESS CHECK: the atlas, put back, is the crop inside the body and nothing
-    # else. The cells are pasted, not blended, so a pixel two cells both claim would show
-    # up here as a difference too.
-    want = rgba.copy()
-    want[..., 3] = np.where(body, 255, 0)
-    want[~body] = 0
-    got = np.zeros_like(want)
-    for (name, _), (ax, ay), (cw, ch) in zip(parts, pos, cells):
-        bx, by = boxes[name][0] * k, boxes[name][1] * k
-        cell = atlas[ay:ay + ch, ax:ax + cw]
-        on = cell[..., 3] == 255
-        got[by:by + ch, bx:bx + cw][on] = cell[on]
-    if not np.array_equal(got, want):
-        raise SystemExit(f"atlas is lossy: {int((got != want).any(-1).sum())} pixels differ from crop AND body")
-    # THE ASH ROW. Below the live cells, every cell again, charred: a limb the raid tears
-    # off is drawn from here instead of vanishing. Drawn from nothing, a dead limb was a
-    # hole in the silhouette that the fury aura lit red -- "missing a shoulder". Baked,
-    # so the rig carries no filter while it fights; the client reaches it by adding
-    # `ASH_DY` to a cell's `ay`.
-    ash = charred(atlas)
-    atlas = np.concatenate([atlas, ash], axis=0)
-    ash_dy, ah = ah, ah * 2
-
+    parts, _ = partition(k, crop)
     hit = {}
-    for i, (name, mask) in enumerate(parts):
-        bx, by, bw, bh = boxes[name]
+    for name, mask in parts:
+        x, y, w, h = tight(mask)
+        bx, by = x // k, y // k
         entry = {"index": PART_INDEX.index(name) if name in PART_INDEX else None,
-                 "x": bx, "y": by, "w": bw, "h": bh, "pixels": int(mask.sum())}
+                 "x": bx, "y": by, "w": math.ceil((x + w) / k) - bx,
+                 "h": math.ceil((y + h) / k) - by, "pixels": int(mask.sum())}
         if name.startswith("thorn"):
             mx, my = muzzle(mask)
             entry["muzzle"] = [mx // k, my // k]
         hit[name] = entry
-    hitboxes = {
+    return {
         "source": f"{os.path.relpath(src, ROOT)} crop {list(crop)} (source px)",
-        "crop_px": list(crop),
-        "sprite": {"w": w // k, "h": h // k},
-        "part_index": PART_INDEX,
-        "hitboxes": hit,
+        "crop_px": list(crop), "sprite": {"w": crop[2] // k, "h": crop[3] // k},
+        "part_index": PART_INDEX, "hitboxes": hit,
     }
-    ts_parts = [dict(name=name, index=hit[name]["index"], ax=ax, ay=ay,
-                     w=boxes[name][2], h=boxes[name][3], cx=boxes[name][0], cy=boxes[name][1])
-                for (name, _), (ax, ay) in zip(parts, pos)]
-    eyes = [((x * k - x0) // k, (y * k - y0) // k) for x, y in EYES]
-    return dict(atlas=atlas, k=k, aw=aw, ah=ah, ash_dy=ash_dy, crop=crop, hitboxes=hitboxes,
-                parts=ts_parts, eyes=eyes, masks=parts, rgba=rgba, src=src)
+
+
+def build(src, boss_crop_px, paint_src):
+    hitboxes = geometry(src, boss_crop_px)
+    crop = hitboxes["crop_px"]
+    x0, y0, _, _ = derive_crop(1, None)
+    rgba = np.array(Image.open(paint_src).convert("RGBA"))
+    ph, pw = rgba.shape[:2]
+    world = hitboxes["sprite"]
+    k, remainder = divmod(pw, world["w"])
+    if not k or remainder or ph % k or ph > k * world["h"]:
+        raise SystemExit("the painting must fit the reference crop at a whole pixel density")
+    remaining = rgba[..., 3] > 0
+    cells, frames, masks = [], [], []
+    for name, polygon in PARTS:
+        box = hitboxes["hitboxes"][name]
+        if polygon is None:
+            # Paint six world units of shadow beneath the joints exposed by a wind-up.
+            edge = Image.fromarray(remaining.astype(np.uint8) * 255).filter(ImageFilter.BoxBlur(6 * k))
+            underpaint = (np.asarray(edge) > 0) & ~remaining & (rgba[..., 3] == 255)
+            mask = remaining | underpaint
+            x, y, w, h = tight(mask)
+            bx, by = x // k, y // k
+            bw, bh = math.ceil((x + w) / k) - bx, math.ceil((y + h) / k) - by
+        else:
+            bx, by, bw, bh = (box[key] for key in ("x", "y", "w", "h"))
+            pts = [((x - x0) * k, (y - y0) * k) for x, y in polygon]
+            mask = rasterise(pts, pw, ph) & remaining
+            mask[:by * k] = mask[(by + bh) * k:] = False
+            mask[:, :bx * k] = mask[:, (bx + bw) * k:] = False
+        if not mask.any():
+            raise SystemExit(f"the repaint is missing {name}")
+        if "muzzle" in box:
+            mx, my = box["muzzle"]
+            if not mask[my * k, mx * k] or rgba[my * k, mx * k, 3] < 128:
+                raise SystemExit(f"{name}: painted emitter misses its on-chain muzzle")
+        remaining &= ~mask
+        region = np.s_[by * k:(by + bh) * k, bx * k:(bx + bw) * k]
+        cell = rgba[region].copy()
+        cell[~mask[region]] = 0
+        if polygon is None:
+            cell[..., :3][underpaint[region]] = (cell[..., :3][underpaint[region]] * 0.65).astype(np.uint8)
+        cells.append(cell)
+        masks.append((name, mask))
+        frames.append(dict(name=name, index=box["index"], w=bw, h=bh, cx=bx, cy=by))
+
+    positions, aw, ah = pack([(p["w"], p["h"]) for p in frames])
+    atlas = np.zeros((ah * k, aw * k, 4), dtype=np.uint8)
+    assembled = np.zeros_like(rgba)
+    # Recompose in the renderer's paint order so front cells cover the joint shadows.
+    for cell, frame, (ax, ay) in reversed(list(zip(cells, frames, positions))):
+        h, w = cell.shape[:2]
+        ax, ay = ax * k, ay * k
+        frame.update(ax=ax, ay=ay)
+        atlas[ay:ay + h, ax:ax + w] = cell
+        x, y = frame["cx"] * k, frame["cy"] * k
+        visible = cell[..., 3] > 0
+        assembled[y:y + h, x:x + w][visible] = atlas[ay:ay + h, ax:ax + w][visible]
+    if not np.array_equal(assembled, np.where(rgba[..., 3:] > 0, rgba, 0)):
+        raise SystemExit("the assembled atlas does not reproduce the entire painting")
+    eyes = [(x - x0, y - y0) for x, y in EYES]
+    return dict(atlas=np.concatenate([atlas, charred(atlas)]), k=k, aw=aw * k, ah=ah * k * 2,
+                ash_dy=ah * k, crop=crop, hitboxes=hitboxes, parts=frames, eyes=eyes,
+                masks=masks, rgba=rgba, src=paint_src)
 
 
 def charred(cells):
@@ -321,11 +292,8 @@ def emit_ts(b):
     eyes = ", ".join(f"[{x}, {y}]" for x, y in b["eyes"])
     return f"""// @generated from {src} by `{REGEN}` -- DO NOT EDIT.
 //
-// The boss, cut out of the arena painting. Every rect below is a cell of
-// `assets/sprites/boss_parts.png` and its place on the crop canvas `hitboxes.json`
-// describes -- the same partition `gen_hitboxes.py` turns into the chain's boxes, so
-// the drawn limb and the hittable limb are one limb. Edit `tools/gen_boss.py`, re-run.
-import atlas from '../../../assets/sprites/boss_parts.png';
+// Painted limbs use the reference rig's world-space boxes. Only UVs scale with art resolution.
+import atlas from '../../../assets/sprites/boss_parts.webp';
 
 /** The atlas URL. Vite hashes the file under `/assets/`; it is never inlined. */
 export const BOSS_ATLAS: string = atlas;
@@ -334,7 +302,7 @@ export const ATLAS_W = {b['aw']};
 export const ATLAS_H = {b['ah']};
 /** The ash row: add to a cell's `ay` for the same cell charred -- what a torn-off limb is drawn from. */
 export const ASH_DY = {b['ash_dy']};
-/** Atlas pixels per crop pixel: the source was {b['k']}x the 1122 px authoring width. */
+/** Atlas pixels per world unit in the registered painting. */
 export const ATLAS_SCALE = {b['k']};
 
 export interface BossPart {{
@@ -361,9 +329,13 @@ export const EYES_PX: readonly (readonly [number, number])[] = [{eyes}];
 """
 
 
-def png_bytes(atlas):
+def atlas_bytes(atlas, path):
     buf = io.BytesIO()
-    Image.fromarray(atlas, "RGBA").save(buf, "PNG", optimize=True)
+    image = Image.fromarray(atlas)
+    if path.endswith(".png"):
+        image.save(buf, "PNG", optimize=True)
+    else:
+        image.save(buf, "WEBP", lossless=True, exact=True, method=4)
     return buf.getvalue()
 
 
@@ -374,18 +346,17 @@ def preview(b, path):
     out = b["rgba"][..., :3].astype(int)
     for (name, mask), t in zip(b["masks"], tints):
         out[mask] = (out[mask] * 0.55 + np.array(t) * 0.45)
-    im = Image.fromarray(out.astype(np.uint8)).resize((out.shape[1] * 3, out.shape[0] * 3), Image.NEAREST)
+    im = Image.fromarray(out.astype(np.uint8)).resize((out.shape[1] * 3 // b["k"], out.shape[0] * 3 // b["k"]), Image.Resampling.NEAREST)
     d = ImageDraw.Draw(im)
-    k = b["k"]
     for name, e in b["hitboxes"]["hitboxes"].items():
-        x, y, w, h = e["x"] * k * 3, e["y"] * k * 3, e["w"] * k * 3, e["h"] * k * 3
+        x, y, w, h = e["x"] * 3, e["y"] * 3, e["w"] * 3, e["h"] * 3
         d.rectangle([x, y, x + w - 1, y + h - 1], outline=(255, 255, 255))
         d.text((x + 2, y + 2), name, fill=(255, 255, 255))
         if "muzzle" in e:
-            mx, my = e["muzzle"][0] * k * 3, e["muzzle"][1] * k * 3
+            mx, my = e["muzzle"][0] * 3, e["muzzle"][1] * 3
             d.ellipse([mx - 4, my - 4, mx + 4, my + 4], outline=(255, 0, 0), width=2)
     for x, y in b["eyes"]:
-        d.ellipse([x * k * 3 - 6, y * k * 3 - 6, x * k * 3 + 6, y * k * 3 + 6], outline=(0, 255, 255), width=2)
+        d.ellipse([x * 3 - 6, y * 3 - 6, x * 3 + 6, y * 3 + 6], outline=(0, 255, 255), width=2)
     im.save(path)
 
 
@@ -393,7 +364,8 @@ if __name__ == "__main__":
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--src", default=f"{ROOT}/assets/rooms/arena.png")
     a.add_argument("--map", default=f"{ROOT}/assets/map/arena.json")
-    a.add_argument("--out-png", default=f"{ROOT}/assets/sprites/boss_parts.png")
+    a.add_argument("--paint", default=f"{ROOT}/assets/sprites/reliquary.webp")
+    a.add_argument("--out-atlas", "--out-png", dest="out_png", default=f"{ROOT}/assets/sprites/boss_parts.webp")
     a.add_argument("--out-json", default=f"{ROOT}/assets/sprites/hitboxes.json")
     a.add_argument("--out-ts", default=f"{ROOT}/app/src/render/boss.gen.ts")
     a.add_argument("--preview", help="write the tinted partition here, for eyes")
@@ -406,11 +378,10 @@ if __name__ == "__main__":
         boss_crop_px = json.load(open(n.map))["rooms"]["arena"]["boss_crop_px"]
     except (OSError, KeyError, ValueError):
         pass
-    b = build(n.src, boss_crop_px)
+    b = build(n.src, boss_crop_px, n.paint)
     if n.preview:
         preview(b, n.preview)
 
-    want_png = png_bytes(b["atlas"])
     want = {n.out_json: json.dumps(b["hitboxes"], indent=1) + "\n", n.out_ts: emit_ts(b)}
     if n.check:
         stale = [p for p, text in want.items() if not os.path.exists(p) or open(p).read() != text]
@@ -425,11 +396,11 @@ if __name__ == "__main__":
     else:
         for p, text in want.items():
             open(p, "w").write(text)
-        open(n.out_png, "wb").write(want_png)
+        open(n.out_png, "wb").write(atlas_bytes(b["atlas"], n.out_png))
 
     hb = b["hitboxes"]
-    print(f"crop {b['crop']} (source px, {b['k']}x)  sprite {hb['sprite']['w']}x{hb['sprite']['h']}  "
-          f"atlas {b['aw']}x{b['ah']} {len(want_png)} bytes"
+    print(f"crop {b['crop']} (reference px)  sprite {hb['sprite']['w']}x{hb['sprite']['h']}  "
+          f"{b['k']}x atlas {b['aw']}x{b['ah']} {os.path.getsize(n.out_png)} bytes"
           + ("" if boss_crop_px else "  <- arena.json has no rooms.arena.boss_crop_px yet; A1 copies this crop"))
     for name, e in hb["hitboxes"].items():
         idx = "-" if e["index"] is None else e["index"]

@@ -2,19 +2,22 @@
    cell to its authoritative hitbox during every pose. */
 .hr-boss-part[data-part="wolf_l"] {
   --joint: 85% 75%;
-  --idle: translate(0, -2px) rotate(-2.4deg);
+  --idle: translate(-1px, -3px) rotate(-4deg);
+  --settle: translate(1px, 1px) rotate(.8deg);
   --period: 3.1s;
   --offset: -1.1s;
 }
 .hr-boss-part[data-part="beast_r"] {
   --joint: 14% 70%;
-  --idle: translate(0, 2px) rotate(2.8deg);
+  --idle: translate(0, 3px) rotate(3.8deg);
+  --settle: translate(0, -2px) rotate(-2.4deg);
   --period: 3.8s;
   --offset: -0.6s;
 }
 .hr-boss-part[data-part="crown"] {
   --joint: 48% 93%;
-  --idle: translate(0, -1px) rotate(1.6deg);
+  --idle: translate(0, -3px) rotate(2deg);
+  --settle: rotate(-1.6deg);
   --period: 5.2s;
   --offset: -2.6s;
 }
@@ -31,6 +34,24 @@
   --offset: -2.4s;
 }
 
+.hr-boss-part[data-part="torso"] { --joint: 50% 52%; }
+.hr-boss-part[data-part="core"] { --joint: 50% 50%; }
+
+.hr-vent-open .hr-core-guard {
+  transform: translateX(var(--retract));
+}
+.hr-boss[data-slain] .hr-core-shutter {
+  visibility: hidden;
+}
+.hr-boss-part.hr-dead .hr-boss-idle,
+.hr-boss:not([data-fighting]) .hr-boss-idle {
+  /* A limb can break midway through an imperative recoil. */
+  transform: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hr-boss-idle { transform: none !important; }
+}
+
 .hr-boss[data-slain] .hr-boss-breathe,
 .hr-boss[data-slain] .hr-boss-eye,
 .hr-boss[data-slain] .hr-boss-vent {
@@ -42,6 +63,18 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .hr-core-guard {
+    transition: transform 380ms cubic-bezier(.18, .85, .24, 1);
+  }
+  .hr-vent-open[data-fighting] [data-part="core"] .hr-boss-idle {
+    animation: hr-exposed-heart 1.6s ease-in-out infinite;
+  }
+  @keyframes hr-exposed-heart {
+    0%, 37%, 100% { transform: none; }
+    11% { transform: scale(1.06, 1.035); }
+    19% { transform: scale(.99); }
+    25% { transform: scale(1.03, 1.02); }
+  }
   .hr-boss-pose, .hr-boss-idle {
     transform-box: view-box;
     transform-origin: var(--joint, 50% 70%);
@@ -60,7 +93,8 @@
   }
   @keyframes hr-boss-joint-idle {
     0%, 100% { transform: none; }
-    50% { transform: var(--idle); }
+    37% { transform: var(--idle); }
+    75% { transform: var(--settle, none); }
   }
 
   .hr-boss[data-volley] [data-part^="thorn"] {
@@ -88,7 +122,6 @@
     --windup-time: 420ms;
   }
   .hr-boss[data-slam="vent"] [data-part="torso"] {
-    --joint: 50% 52%;
     --windup: scale(1.025, 0.976);
     --windup-time: 440ms;
   }

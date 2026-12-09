@@ -27,9 +27,9 @@ measured off the paintings and nothing else. Edit `rooms`, re-run, then `gen_map
 THE TWO TRANSFORMS, derived from each painting's own size so a higher-resolution source
 with its `_px` fields re-measured is a drop-in:
 
-  arena  1 px = 1 unit (`ARENA_UNITS_PER_PX`). The arena painting is the boss's sprite
-         source: `gen_boss.py` cuts `boss_crop_px` out of it and `gen_hitboxes.py --scale 1`
-         raycasts it, with `BOSS_ANCHOR = -(w/2, h/2)` -- pixels ARE units there, so they
+  arena  1 px = 1 unit (`ARENA_UNITS_PER_PX`). The arena painting defines the boss rig's
+         world coordinates. `gen_boss.py` registers the new painting to `boss_crop_px`, and
+         `gen_hitboxes.py --scale 1` exports the corresponding hitboxes, with `BOSS_ANCHOR = -(w/2, h/2)` -- pixels ARE units there, so they
          are units here too, or the rig lifts off the paint it sits on. Anchored by the
          boss tile: the crop's centre (the creature's feet line, which is why gen_boss pads
          the crop's height) lands on `BOSS_SPAWN`, and the painting is centred in x. Its
@@ -40,9 +40,8 @@ with its `_px` fields re-measured is a drop-in:
          The arena reference for the repaint has the demon painted out (`bossless`). The rig
          (`Boss.tsx`) is the only demon on screen: a destroyed part is removed and the wall
          and dais show through the hole, which they cannot while the painting underneath
-         still carries the living limb. `assets/rooms/arena.png` itself stays verbatim --
-         it is what `gen_boss.py` cuts the rig out of, and cutting from the filled copy
-         would be a rig of cloned floor.
+         still carries the living limb. `assets/rooms/arena.png` supplies the
+         reference coordinates for the rig.
 
   lobby  fitted to the room's HEIGHT, `ROOM_H = LOBBY_HEAD + lobby band + LOBBY_FOOT`
          (the head and foot are read out of `viewport.ts`), top edge on `VIEW_LOBBY.y`,
@@ -758,8 +757,8 @@ export const LOBBY_FLOOR: readonly WorldRect[] = {rows(shapes["floors"])};
 export const ARENA_PLATFORM: WorldEllipse = {obj(shapes["platform"])};
 
 /**
- * The boss crop, in world units: `gen_boss.py` cuts exactly this out of the arena painting,
- * so `BOSS_SPAWN + BOSS_ANCHOR === {{ x, y }}` here -- the rig sits on its own paint pixel-exact.
+ * World-space crop for the boss rig. Its registered painting and gameplay geometry
+ * share the same origin at `BOSS_SPAWN + BOSS_ANCHOR`.
  */
 export const BOSS_CROP: WorldRect = {obj(shapes["crop"])};
 

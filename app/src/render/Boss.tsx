@@ -1,14 +1,7 @@
 /**
- * The boss — the painting's own demon, rigged per part, index-aligned with the chain.
- *
- * The creature is cut out of the arena painting by `tools/gen_boss.py` into one RGBA
- * atlas (`assets/sprites/boss_parts.png`), one tight cell per part, and placed back at
- * exactly the crop it came from: `BOSS_SPAWN + BOSS_ANCHOR` is the crop's top-left. The
- * room under it (`BossArena.tsx`) is the SAME painting with the demon painted out inside
- * that same silhouette (`gen_rooms.py`), so on a full shell the rig covers its own hole
- * edge to edge and reads as the painting — and a destroyed part is simply gone: the wall
- * and the dais show through where it stood, and a burst of dark smoke marks the wound.
- * That is the whole reason the rig exists.
+ * The Reliquary has eleven atlas cells registered to the program's original world
+ * geometry. Each damaged limb swaps to its ash cell and leaves smoke at the wound.
+ * The painted atlas lives in `assets/sprites/boss_parts.webp`.
  *
  * Every cell is drawn through a nested `<svg viewBox={atlas cell}>` sized to the part's
  * world box: a crop without a `clipPath`, eleven `<image>`s of one URL, one decoded bitmap.
@@ -22,7 +15,7 @@
  *              smoke. Pure CSS keyframes on nodes React does not write. They run composited
  *              at 60 fps and NEVER stall waiting for a notification — the boss keeps
  *              breathing through a dead socket.
- *   derived    dead parts, vent state, fury, enrage, death. Read from the snapshot. The
+ *   derived    limbs, shutter, wind-ups, impacts, fury and death. Read from the snapshot. The
  *              resting appearance is a class (so a reload with no animation is still
  *              correct) and the one-shots are `Element.animate()` calls fired on a VALUE
  *              DIFF against the previous snapshot.
@@ -45,8 +38,8 @@
  * carries the `will-change` the seats and the rooms carry: a no-op on a real GPU, 36–85x
  * on software raster (`Arena.tsx`, `SEAT_STYLE`).
  *
- * NODE STACK, one writer each (two writers on one transform means one of them is silently
- * discarded — measured):
+ * The wind-up and hit reaction have separate transforms. The confirmed strike
+ * briefly overrides the idle joint, which resumes its CSS cycle on recovery.
  *
  *     <g .hr-boss>          translate(boss.x, boss.y), `--shell`, state classes  <- React
  *       <defs>              the aura and smoke gradients
@@ -64,19 +57,24 @@
 import { useEffect, useMemo, useRef } from 'react';
 
 import {
+  BULLET_ACTIVE,
   BOSS_ANCHOR_X,
   BOSS_ANCHOR_Y,
   BOSS_SCALE,
   BOSS_SPRITE_H,
   BOSS_SPRITE_W,
   CORE,
+  MUZZLES,
   N_PARTS,
   PART_HITBOXES,
   PHASE_FIGHTING,
   PHASE_MUSTERING,
   PHASE_LOBBY,
   PHASE_SETTLING,
+  SLAM_PERIOD_TICKS,
+  SLAM_TELEGRAPH_TICKS,
   SLAM_VENT_LANE,
+  slamLane as landedSlamLane,
   VENT_OPEN,
   VOLLEY_INTERVAL_MS,
   isFurious,
@@ -85,6 +83,7 @@ import {
   OUTCOME_WIN,
 } from '@heartrot/client';
 
+import heartShutter from '../../../assets/sprites/heart-shutter.webp';
 import './boss-motion.css';
 import { ASH_DY, ATLAS_H, ATLAS_SCALE, ATLAS_W, BOSS_ATLAS, BOSS_PARTS, EYES_PX, type BossPart } from './boss.gen';
 import { ORD_SHATTER, ORD_VENT } from './ordnance.gen';
@@ -106,12 +105,127 @@ const OUTWARD: readonly (readonly [number, number])[] = PART_HITBOXES.map((r) =>
 /** The vent, from the squared radius the chain compares against. Never a literal. */
 const CORE_R = Math.sqrt(CORE.radiusSq);
 
+// Split the shutter before translating each leaf. The fixed outer windows keep the
+// retracting metal inside the heart chamber. The underlying ruby stays at its chain box.
+const SHUTTER_SIZE = 260;
+const SHUTTER_SEAM = 135;
+const CORE_SHUTTER = (
+  <svg className="hr-core-shutter" x={CORE.x - CORE_R} y={CORE.y - CORE_R}
+    width={2 * CORE_R + 1} height={2 * CORE_R + 1} viewBox={`0 0 ${SHUTTER_SIZE} ${SHUTTER_SIZE}`} aria-hidden="true">
+    {[0, SHUTTER_SEAM].map((x) => {
+      const w = x === 0 ? SHUTTER_SEAM : SHUTTER_SIZE - x;
+      const retract = x === 0 ? -w : w;
+      return (
+        <svg key={x} x={x} width={w} height={SHUTTER_SIZE} viewBox={`0 0 ${w} ${SHUTTER_SIZE}`} overflow="hidden">
+          <g className="hr-core-guard" style={{ '--retract': `${retract}px` } as React.CSSProperties}>
+            <svg width={w} height={SHUTTER_SIZE} viewBox={`${x} 0 ${w} ${SHUTTER_SIZE}`} overflow="hidden">
+              <image href={heartShutter} width={SHUTTER_SIZE} height={SHUTTER_SIZE} />
+            </svg>
+          </g>
+        </svg>
+      );
+    })}
+  </svg>
+);
+
+type SlamJoint = 'vent' | 'mace' | 'claws';
+
+function slamJoint(lane: number): SlamJoint {
+  if (lane === SLAM_VENT_LANE) return 'vent';
+  return lane < SLAM_VENT_LANE ? 'mace' : 'claws';
+}
+
+// Torso and hand strikes have a fast contact frame followed by a slower settling motion.
+// The enclosing pose layer still owns the wind-up. Each reaction ends at its resting pose.
+function strikeFrames(contact: string, rebound: string): Keyframe[] {
+  return [
+    { transform: 'none', offset: 0, easing: 'cubic-bezier(.5,0,.9,1)' },
+    { transform: contact, offset: 0.18, easing: 'cubic-bezier(.12,.7,.35,1)' },
+    { transform: rebound, offset: 0.57, easing: 'ease-in-out' },
+    { transform: 'none', offset: 1 },
+  ];
+}
+
+const SLAM_STRIKE = {
+  mace: strikeFrames('translate(-3px, 7px) rotate(-12deg)', 'translate(0, -2px) rotate(3deg)'),
+  claws: strikeFrames('translate(3px, 6px) rotate(13deg)', 'translate(0, -2px) rotate(-4deg)'),
+  vent: strikeFrames('translate(0, 4px) scale(.98, 1.045)', 'translate(0, -1px) scale(1.012, .99)'),
+};
+const HEAD_RECOIL = {
+  wolf_l: strikeFrames('translate(1px, -3px) rotate(4deg)', 'rotate(-1.4deg)'),
+  beast_r: strikeFrames('translate(-1px, -4px) rotate(-5deg)', 'rotate(2deg)'),
+  crown: strikeFrames('translate(0, -3px) rotate(-2deg)', 'translate(0, 1px) rotate(1deg)'),
+};
+const THORN_KICK = strikeFrames('translate(0, -5px) scaleY(.89)', 'translate(0, 1px) scaleY(1.035)');
+
+/** Only a shot observed on a muzzle can kick that thorn. Reject a moving bullet at
+ * its expected position. Across a gap, also reject a possible fly-by from another
+ * emitter that could have spawned after the previous snapshot. */
+function firedThorns(before: ArenaAccount, arena: ArenaAccount, boss: BossAccount): number {
+  const elapsed = arena.tick - before.tick;
+  let mask = 0;
+  for (let i = 0; i < arena.bullets.length; i++) {
+    const shot = arena.bullets[i]!;
+    if (shot.active !== BULLET_ACTIVE) continue;
+    const prev = before.bullets[i];
+    if (prev?.active === BULLET_ACTIVE && prev.dx === shot.dx && prev.dy === shot.dy
+        && prev.x + elapsed * prev.dx === shot.x && prev.y + elapsed * prev.dy === shot.y) continue;
+    const x = shot.x - boss.x;
+    const y = shot.y - boss.y;
+    const muzzle = MUZZLES.find((m) => m.x === x && m.y === y);
+    if (!muzzle || !boss.parts[muzzle.part] || (mask & (1 << muzzle.part))) continue;
+    if (elapsed > 1 && MUZZLES.some((m) => {
+      const ticks = shot.dx !== 0 ? (x - m.x) / shot.dx : (y - m.y) / shot.dy;
+      return Number.isInteger(ticks) && ticks > 0 && ticks < elapsed
+        && m.x + ticks * shot.dx === x && m.y + ticks * shot.dy === y;
+    })) continue;
+    mask |= 1 << muzzle.part;
+  }
+  return mask;
+}
+
+export type BossImpact = { lane: number | null; thorns: number };
+const QUIET: BossImpact = { lane: null, thorns: 0 };
+
+/** The same observed landing drives the floor, audio, muzzle flash and body. Losing
+ * a warning because the hand broke or the fight ended cannot create an impact. */
+export function bossImpact(before: ArenaAccount, warnedLane: number | null, arena: ArenaAccount, boss: BossAccount): BossImpact {
+  const elapsed = arena.tick - before.tick;
+  if (elapsed <= 0 || before.incarnation !== arena.incarnation
+      || before.phase !== PHASE_FIGHTING || arena.phase !== PHASE_FIGHTING) return QUIET;
+  let lane: number | null = null;
+  if (warnedLane !== null && elapsed <= SLAM_TELEGRAPH_TICKS && arena.tick % SLAM_PERIOD_TICKS === 0
+      && landedSlamLane(arena.affixSeed, arena.tick, boss) === warnedLane) lane = warnedLane;
+  return { lane, thorns: firedThorns(before, arena, boss) };
+}
+
+export function animateBossImpact(root: SVGGElement, boss: BossAccount, { lane, thorns }: BossImpact): void {
+  const react = (part: string, frames: Keyframe[], duration: number, id: string): void => {
+    const cell = BOSS_PARTS.find((p) => p.name === part);
+    if (!cell || (cell.index !== null && !boss.parts[cell.index])) return;
+    root.querySelector(`[data-part="${part}"] .hr-boss-idle`)?.animate(frames, { duration, id });
+  };
+  if (lane !== null) {
+    const joint = slamJoint(lane);
+    react(joint === 'vent' ? 'torso' : joint, SLAM_STRIKE[joint], 370, 'hr-slam-impact');
+  }
+  if (thorns !== 0) {
+    const heads = new Set<keyof typeof HEAD_RECOIL>(['crown']);
+    for (const m of MUZZLES) {
+      if (!(thorns & (1 << m.part))) continue;
+      react(`thorn${m.part}`, THORN_KICK, 270, 'hr-volley-recoil');
+      heads.add(m.x < 0 ? 'wolf_l' : 'beast_r');
+    }
+    for (const name of heads) react(name, HEAD_RECOIL[name], 310, 'hr-volley-recoil');
+  }
+}
+
 /**
  * The eye pair, from the generator's own crop coordinates, converted through the
  * generated anchor and scale rather than through a copied number. The painting already
  * lights them; these are the pulse on top.
  */
-const EYE_R = 4 * BOSS_SCALE;
+const EYE_R = 1.75 * BOSS_SCALE;
 const EYES: readonly (readonly [number, number])[] = EYES_PX.map(([sx, sy]): readonly [number, number] => [
   sx * BOSS_SCALE + BOSS_ANCHOR_X,
   sy * BOSS_SCALE + BOSS_ANCHOR_Y,
@@ -257,24 +371,11 @@ const CSS = `
 .hr-fury .hr-boss-aura { animation: hr-fury-aura 1.6s ease-in-out infinite; }
 @keyframes hr-fury-aura { 0%, 100% { opacity: 0.45; } 50% { opacity: 0.85; } }
 
-/* A destroyed limb is GONE: the room's own wall and dais show through the hole, and its
-   smoke (styles.css) says which gun you killed. The break-off ends here, so there is no pop. */
-/* A dead limb is drawn, from the atlas's ash row (ASH_DY): charred, not gone. Drawn
-   from nothing it was a hole in the silhouette, and the fury aura lit the hole red. */
+/* The ash cell stays inside the original hitbox and the wound emits smoke. */
 .hr-boss-part.hr-dead { opacity: 0.96; }
 
-/* The vent. Sealed, it draws NOTHING: the core cell's own orb is the sealed look, and any
-   ring here would sit on it a shade off. Open, a thin half-opacity ring on the exact
-   circle the chain raycasts, with a small glow that reads as the orb lighting from
-   inside, breathing in opacity and never in size. It used to be a white-hot ring under a
-   26 px cyan glow scale-pulsing at 1.1 s, and the player asked "what is the motive of
-   this flash light": a marker had become a beacon. The fade-in is a transition on
-   stroke-opacity and the breathe is a keyframe on opacity, so the two never fight over
-   one property and the open edge still fades rather than snapping.
-
-   Lengths: the vent is a direct child of .hr-boss-shell, which carries no scale, so the
-   blur radius here is arena units. Width is a ratio of the generated --core-r published
-   by the element, never a literal. */
+/* The shutters cover the ruby while the vent is sealed. When the chamber opens,
+   the hairline follows the exact radius the program raycasts. */
 .hr-boss-vent {
   fill: none;
   stroke: var(--cyan, #6fe3ff);
@@ -674,10 +775,7 @@ export function Boss({ arena, boss, slamLane = null, aimingVolley = false, death
   // A chain fact, read and never timed client-side. `enrageAtTick` is 0 until the fight
   // actually begins, so the zero test is what stops an enrage read during the muster.
   const enraged = arena.enrageAtTick !== 0 && arena.tick >= arena.enrageAtTick;
-  let windingUp: 'vent' | 'mace' | 'claws' | undefined;
-  if (slamLane !== null) {
-    windingUp = slamLane === SLAM_VENT_LANE ? 'vent' : slamLane < SLAM_VENT_LANE ? 'mace' : 'claws';
-  }
+  const windingUp = slamLane === null ? undefined : slamJoint(slamLane);
 
   return (
     <g
@@ -710,6 +808,7 @@ export function Boss({ arena, boss, slamLane = null, aimingVolley = false, death
         <g ref={shellRef} className="hr-boss-shell" style={slain ? { filter: CHARRED } : undefined}>
           <ellipse className="hr-boss-aura" cx={AURA.cx} cy={AURA.cy} rx={AURA.rx} ry={AURA.ry} fill="url(#hr-aura-grad)" />
           {art}
+          {CORE_SHUTTER}
           {/* The vent ring, at exactly the circle the chain raycasts. A literal here would
               make the drawn vent and the hit vent two different circles. Its two states
               live in the CSS above, never in attributes here; `--core-r` is published

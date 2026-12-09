@@ -1,6 +1,6 @@
 # HEARTROT
 
-A pixel-art co-op dungeon raid on Solana devnet. Up to 20 archers share one arena. The first player through a gate selects Easy, Medium or Hard for the party. Break the thorn clusters to thin the volleys, open the torso and shoot the exposed heart.
+A pixel-art co-op dungeon raid on Solana devnet. Up to 20 archers share one arena. The first player through a gate selects Easy, Medium or Hard for the party. Watch which hand rises before a slam. Break the thorn clusters to thin the volleys, then shoot the ruby heart when its brass shutters draw apart.
 
 ![Two archers fighting Heartrot in the dungeon](docs/art/shipped/coop-raid.webp)
 

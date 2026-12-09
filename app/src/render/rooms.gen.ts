@@ -102,8 +102,8 @@ export const LOBBY_FLOOR: readonly WorldRect[] = [
 export const ARENA_PLATFORM: WorldEllipse = { cx: 512, cy: 396, rx: 461, ry: 212 };
 
 /**
- * The boss crop, in world units: `gen_boss.py` cuts exactly this out of the arena painting,
- * so `BOSS_SPAWN + BOSS_ANCHOR === { x, y }` here -- the rig sits on its own paint pixel-exact.
+ * World-space crop for the boss rig. Its registered painting and gameplay geometry
+ * share the same origin at `BOSS_SPAWN + BOSS_ANCHOR`.
  */
 export const BOSS_CROP: WorldRect = { x: 353, y: 50, w: 318, h: 604 };
 
