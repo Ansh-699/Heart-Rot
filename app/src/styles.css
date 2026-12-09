@@ -599,42 +599,9 @@ h3 {
   border-color: var(--olive-dim);
 }
 
-.btn:focus-visible,
-.skin:focus-visible {
+.btn:focus-visible {
   outline: 2px solid var(--olive);
   outline-offset: 2px;
-}
-
-.skins {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-}
-
-.skin {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px;
-  text-align: left;
-  font: 12px var(--mono);
-  color: var(--ink);
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-  cursor: pointer;
-}
-
-.skin[aria-pressed='true'] {
-  border-color: var(--olive);
-}
-
-/* The swatch is the only thing on the card that says which knight this is, so it has to
-   have a size of its own — it is an empty `<span>`, and an empty inline box is 0x0.
-   Square and 2px-bordered so it reads as a sample rather than as a status dot. */
-.skin-chip {
-  width: 100%;
-  height: 22px;
-  border: 2px solid var(--line);
 }
 
 /* --------------------------------------------------------------------------
@@ -1323,11 +1290,6 @@ a.dev-tx-sig {
   color: var(--ink);
 }
 
-/* The gate markers — the one piece of instruction left, and it lives in the world.
-   One per gate, its halo in that doorway's own light (`--tier`, read off the painting by
-   gen_rooms.py and published by WaitingRoom.tsx; the torch amber is only the fallback), so
-   it reads as an objective rather than scenery and says which tier without a word.
-   Animated in CSS because the scene layer mounts once and React never walks it again. */
 /* The gate "Raid again" asked for: a slow pulse on the whole doorway, cancelled to a
    steady wash under reduced motion. */
 .gate-wanted {
@@ -1347,6 +1309,38 @@ a.dev-tx-sig {
    and a second full-frame fade under it cost 18–29 % of the next 45 frames their budget.
    While a room is on screen the hall under its opaque veil stops painting too. */
 .is-in-room #waiting-room { visibility: hidden; }
+/* Portrait keeps all three gates visible. The cathedral beyond the playable map uses
+   the entry painting already loaded by the menu. The touch surface remains full height. */
+[data-portrait-lobby] {
+  background: linear-gradient(180deg, rgb(7 8 17 / 78%), rgb(7 8 17 / 30%) 45%, rgb(7 8 17 / 65%) 80%, #070811),
+    url('/dungeon/threshold.webp') 28% center / cover no-repeat, #070811;
+}
+[data-portrait-lobby] #waiting-room > .vp-void { fill: transparent; }
+[data-portrait-lobby]::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  inset-inline: 0;
+  top: 50%;
+  height: var(--hall-height);
+  transform: translateY(-50%);
+  box-sizing: border-box;
+  border-block: 1px solid #957953;
+  box-shadow: 0 0 0 3px #15121a, 0 0 0 4px #544535, 0 0 20px 6px #070811;
+}
+/* Shade just the HUD corners where the vaulted ceiling runs behind the controls. */
+[data-lobby-hall]::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 150px;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(ellipse 285px 150px at top left, #070811 14%, rgb(7 8 17 / 80%) 55%, transparent),
+    radial-gradient(ellipse 240px 85px at top right, #070811 10%, rgb(7 8 17 / 78%) 56%, transparent);
+}
+.shell:has([data-lobby-hall]) .hud-icon:where(:not(:hover, :focus-visible)) { opacity: 0.92; }
+.shell:has([data-lobby-hall]) .hud-icon:focus-visible { outline: 1px solid var(--torch); }
 .secret-label { font: 700 11px var(--pixel); fill: #e6d9bd; letter-spacing: 0.06em; }
 .secret-caption { font: 500 8px var(--mono); fill: #a99f8c; letter-spacing: 0.04em; }
 .room-text { font: 600 5.6px var(--mono); fill: #e6d9bd; }
@@ -1366,24 +1360,25 @@ a.dev-tx-sig {
 @keyframes dummy-hit { 0% { transform: rotate(0); } 30% { transform: rotate(-8deg); } 65% { transform: rotate(4deg); } 100% { transform: rotate(0); } }
 @media (prefers-reduced-motion: reduce) { .range-dummy.is-hit { animation: none; } }
 
-.gate-mark-halo {
-  fill: color-mix(in srgb, var(--tier, var(--torch)) 26%, transparent);
-  stroke: color-mix(in srgb, var(--tier, var(--torch)) 55%, transparent);
-  stroke-width: 1.5;
+.gate-name {
+  fill: #ffe9b8;
+  font: 15px var(--pixel);
+  paint-order: stroke;
+  stroke: #171117;
+  stroke-width: 2px;
 }
-.gate-mark-ink {
-  fill: #ffe6b0;
+.gate-clock {
+  fill: #fff0c4;
+  font: 13px var(--pixel);
+  paint-order: stroke;
+  stroke: #171117;
+  stroke-width: 3px;
+  stroke-linejoin: round;
 }
-.gate-mark {
-  animation: gate-bob 1.9s ease-in-out infinite;
-  transform-box: view-box;
-}
-@keyframes gate-bob {
-  0%, 100% { translate: 0 0; opacity: 0.85; }
-  50% { translate: 0 -5px; opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .gate-mark { animation: none; opacity: 1; }
+.gate-clock-digits { font-size: 23px; }
+
+@media (max-width: 600px) and (orientation: portrait) {
+  .gate-name { font-size: 22px; }
 }
 
 /* --------------------------------------------------------------------------

@@ -1,50 +1,20 @@
 /**
- * Room A — the waiting hall: the painting `assets/rooms/lobby.png`, whole.
- *
- * One `<g>` mounted inside `#camera`, mutually exclusive with room B
- * (`{shown === 'lobby' ? WAITING : BOSS_ARENA}`), framed on `VIEW_LOBBY`. The void, the
- * painting, its light (`RoomLight.tsx`), the three portcullises cut out of the painting so
- * the passage can lift the one walked through, and two kinds of marker placed from the
- * generated tables: a mark over each gate and the controls plaque. Nothing here is derived
- * from chain state and no world coordinate is typed: every number is `rooms.gen.ts`, which
- * `tools/gen_rooms.py` derives from the painting's own size and writes in the same run as
- * the grid the chain walks. That is what makes the painted floor and the walkable bitboard
- * ONE fact — the generator proves its half (walkable ⇒ painted) when it writes the grid,
- * and the boot check at the bottom is the consumer's half, re-derived here against the
- * tables the chain actually ships.
- *
- * The performance contract `Scene.tsx` earned, unchanged: a module-scope `ReactElement`
- * compared by identity and never diffed again; `will-change: transform` so it holds its own
- * compositor raster instead of dirtying the movers' paint chunk (measured 30–85x);
- * `pointer-events: none` so it can never become a hit-test target. **Do not add a prop to
- * this file** — 11.2 ms/frame and 3/3 renderer crashes at 300 frames, measured.
- *
- * `imageRendering: 'auto'`, inline, on every painting: the references are not pixel art
- * (43k unique colours), and nearest-neighbour at the lobby's fractional fit gives ragged
- * diagonals. The knight and ordnance atlases keep `pixelated` through their own rule; the
- * root `svg` carries no `image-rendering` at all (it would re-break the boss's filters).
- *
- * `.gate-portcullis[data-tier]` is BORROWED by `Passage.tsx`, which plays one WAAPI
- * `transform` one-shot on the one under the seat's last lobby position (its WHICH GATE
- * note; `arena.difficulty` is only the fallback) and asserts there are exactly three.
- * Nothing here may animate them. The gate marks and the plaque are the only other nodes
- * over the paint; the signs, the towers, the stalls and the braziers stay paint.
+ * The waiting hall mounts once under the camera. Keep this element static across network
+ * updates. Passage owns the lift on the three .gate-portcullis nodes.
  */
-import type { CSSProperties, ReactElement } from 'react';
+import type { ReactElement } from 'react';
 
-import { LOBBY_TOP, MAP_TILE, MAP_TILES, isWallTile } from '@heartrot/client';
+import { LOBBY_TOP, MAP_TILE, MAP_TILES, TIER_NAMES, isWallTile } from '@heartrot/client';
 
 import { roomGlow, roomMotes } from './RoomLight';
 import {
   GATE_IMGS,
   LOBBY_FLOOR,
-  LOBBY_GATE_COLORS,
   LOBBY_GATES,
   LOBBY_IMG,
   LOBBY_LIGHTS,
   VOID,
   type ImgRect,
-  type LobbyGate,
 } from './rooms.gen';
 import { ARENA_UNITS } from './sprites';
 import { VIEW_LOBBY } from './viewport';
@@ -69,29 +39,6 @@ const painting = (img: ImgRect): ReactElement => (
     style={{ imageRendering: 'auto' }}
   />
 );
-
-// The worn bronze seals sit flush in the landing stones. Their boundaries come from the
-// same three doorways that the passage opens, so each emblem stays at its own arch.
-const SEAL_EMBLEMS = [
-  'M-15 -7 -11 1 -3 6 0 12 3 6 11 1 15 -7 M-11 1 -10 -8 M-8 3 -5 -4 M11 1 10 -8 M8 3 5 -4 M-4 6 0 4 4 6',
-  'M-12 -8 12 -8 9 1 3 6 1 6 1 11 7 13 -7 13 -1 11 -1 6 -3 6 -9 1 Z M-12 -5 -17 -5 -15 0 -9 2 M12 -5 17 -5 15 0 9 2',
-  'M0 12 -11 -1 -9 -7 -4 -8 0 -4 4 -8 9 -7 11 -1 Z M-11 10 9 -10 M6 -10 11 -12 10 -7',
-] as const;
-
-function gateSeal(gate: LobbyGate) {
-  const cx = gate.x + gate.w / 2;
-  return (
-    <g key={gate.tier} transform={`translate(${cx} ${gate.y + gate.h + 27}) scale(1 .56)`}>
-      <path d="M-38 0 -28 -6 -24 -6 0 -26 24 -6 28 -6 38 0 28 6 24 6 0 26 -24 6 -28 6Z"
-        fill="#282222" fillOpacity=".72" stroke="#110e12" strokeWidth="2.8"/>
-      <path d="m-36 0 9 -4 4 1 23 -20 23 20 4 -1 9 4 -9 4 -4 -1 -23 20 -23 -20 -4 1Z M-20 0 0 -17 20 0 0 17Z"
-        fill="none" stroke="#9a7954" strokeOpacity=".7" strokeWidth="1"/>
-      <path d={SEAL_EMBLEMS[gate.tier]} fill="none" stroke="#171318" strokeWidth="3.2"/>
-      <path d={SEAL_EMBLEMS[gate.tier]} transform="translate(0 -.8)" fill="none"
-        stroke={LOBBY_GATE_COLORS[gate.tier]} strokeOpacity=".67" strokeWidth="1.45"/>
-    </g>
-  );
-}
 
 /**
  * Mount as `{WAITING}`, in room B's place, as the first child of `#camera`.
@@ -119,67 +66,38 @@ export const WAITING: ReactElement = (
       fill={VOID.lobby}
     />
     {painting(LOBBY_IMG)}
-    {LOBBY_GATES.map(gateSeal)}
     {roomGlow('lobby-glow', LOBBY_LIGHTS, true)}
     {roomMotes(VIEW_LOBBY, LOBBY_LIGHTS)}
-    {/* The portcullises, cut out of the painting (which has each throat painted dark under
-        them), so the passage's LIFT shows the doorway walked through open. Three nodes, by
-        contract, told apart by tier. */}
+    <defs>
+      <linearGradient id="gate-sill" x2="0" y2="1" gradientUnits="objectBoundingBox">
+        <stop offset=".72" stopColor="#100e15" stopOpacity="0" />
+        <stop offset="1" stopColor="#100e15" stopOpacity=".75" />
+      </linearGradient>
+    </defs>
     {GATE_IMGS.map((img, tier) => (
       <g key={tier}>
-        <svg x={img.x} y={img.y} width={img.w} height={img.h} viewBox="0 0 100 100" preserveAspectRatio="none">
-          <defs><clipPath id={`raid-arch-${tier}`}><path d="M5 96V48a45 43 0 0 1 90 0v48z"/></clipPath></defs>
-          <image href={portals[tier]} width="100" height="100" preserveAspectRatio="xMidYMin slice"
-            clipPath={`url(#raid-arch-${tier})`} opacity=".77"/>
+        {/* The stone lintel in the repaint sits ten units above the reference gate crop. */}
+        <svg x={img.x} y={img.y - 10} width={img.w} height={img.h} viewBox="0 0 100 100" preserveAspectRatio="none">
+          <defs>
+            <clipPath id={`raid-arch-${tier}`}>
+              <path d="M3 100V53a47 50 0 0 1 94 0v47Z" />
+            </clipPath>
+          </defs>
+          <g clipPath={`url(#raid-arch-${tier})`}>
+            <image href={portals[tier]} width="100" height="100" preserveAspectRatio="xMidYMin slice" opacity=".9" />
+            {/* Crop to the ironwork. The painted arch stays in place as the bars lift. */}
+            <g className="gate-portcullis" data-tier={tier} style={{ mixBlendMode: 'screen' }}>
+              <image href={img.src} x="-13" y="-19" width="126" height="146" preserveAspectRatio="none" />
+            </g>
+            <rect width="100" height="100" fill="url(#gate-sill)" />
+          </g>
         </svg>
-        <g className="gate-portcullis" data-tier={tier} style={{ mixBlendMode: 'screen' }}>{painting(img)}</g>
+        <text className="gate-name" x={img.x + img.w / 2} y={img.y - 32}
+          textAnchor="middle" dominantBaseline="central">{TIER_NAMES[tier]}</text>
       </g>
-    ))}
-    {LOBBY_GATES.map((gate) => (
-      <GateMark key={gate.tier} gate={gate} color={LOBBY_GATE_COLORS[gate.tier]} />
     ))}
   </g>
 );
-
-
-/**
- * The "go here" marker over a gate — one per tier, in that gate's own light.
- *
- * It replaces three paragraphs. The lobby used to explain itself in text — a muster card,
- * a "N tiles to the gate" prompt and a control legend — which between them covered a third
- * of the room the art exists to show. A quest marker says the same thing in one glyph and
- * says it *in the world*, where the player is already looking; three of them in three
- * colours, under three painted signs, say which doorway is which without a word.
- *
- * Centred on the gate block from the generated map, so it cannot drift from the doorway it
- * points at; `gate.y` is the top of the walkable gate tiles, and the mark floats a little
- * above that, clear of the portcullis art. The halo's colour is `--tier`, read off that
- * doorway's bars by the generator (`LOBBY_GATE_COLORS`), never typed.
- *
- * Motion is a slow bob and pulse, CSS only, on a node nothing else writes — the scene layer
- * mounts once and never re-renders, so this must not need React to animate. Under reduced
- * motion it holds still and stays perfectly legible.
- */
-function GateMark({ gate, color }: { gate: LobbyGate; color: string | undefined }) {
-  const cx = gate.x + gate.w / 2;
-  const y = gate.y - 26;
-  return (
-    <g
-      className="gate-mark"
-      data-tier={gate.tier}
-      aria-hidden="true"
-      style={{ '--tier': color } as CSSProperties}
-      transform={`translate(${cx} ${y})`}
-    >
-      {/* Halo first, so the glyph reads against both the lit arch and the dark throat. */}
-      <circle r={13} className="gate-mark-halo" />
-      {/* The bar and the dot of an exclamation, drawn rather than typed: a <text> glyph
-          would depend on a webfont that may not have loaded when the scene mounts once. */}
-      <rect x={-2.5} y={-9} width={5} height={11} rx={1.6} className="gate-mark-ink" />
-      <circle cx={0} cy={6} r={2.6} className="gate-mark-ink" />
-    </g>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Boot check
@@ -234,11 +152,11 @@ if (import.meta.env.DEV) {
     }
   }
 
-  // The gates: tiers 0.. left to right, one portcullis and one colour each, and each block
+  // The gates: tiers 0.. left to right, one portcullis and one label each, and each block
   // IS a block of walkable tiles with wall either side of it — the same `G` runs
   // `gen_map.py` numbers, re-read here from the wall table the chain ships.
   ok(LOBBY_GATES.length === GATE_IMGS.length, `${LOBBY_GATES.length} gates but ${GATE_IMGS.length} portcullises`);
-  ok(LOBBY_GATES.length === LOBBY_GATE_COLORS.length, `${LOBBY_GATES.length} gates but ${LOBBY_GATE_COLORS.length} colours`);
+  ok(LOBBY_GATES.length === TIER_NAMES.length, `${LOBBY_GATES.length} gates but ${TIER_NAMES.length} labels`);
   LOBBY_GATES.forEach((g, i) => {
     ok(g.tier === i, `gate ${i} carries tier ${g.tier}`);
     const before = LOBBY_GATES[i - 1];

@@ -19,9 +19,9 @@ function Icon({ name }: { name: keyof typeof ICONS }) {
 }
 
 const GATES = [
-  { name: 'Easy', position: 'West gate', art: '/dungeon/floor-1.webp', hue: '#ecb671',
+  { name: 'Easy', position: 'West gate', art: '/dungeon/floor-1.webp', hue: '#a9ce91',
     guide: 'Take the left arch to learn the fight. Aim for the thorn clusters first. Each one you break takes a source of incoming fire off the field.' },
-  { name: 'Medium', position: 'Center gate', art: '/dungeon/floor-2.webp', hue: '#80dccc',
+  { name: 'Medium', position: 'Center gate', art: '/dungeon/floor-2.webp', hue: '#ecc17c',
     guide: 'The center arch gives the Heartrot a tougher core. Spread out across the dais, then stop long enough to charge a beam when the volleys pass.' },
   { name: 'Hard', position: 'East gate', art: '/dungeon/floor-3.webp', hue: '#fa8b92',
     guide: 'Behind the right arch, slams hit harder and the furious boss fires wider volleys. Break the shell together and focus the exposed core.' },

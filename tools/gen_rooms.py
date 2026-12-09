@@ -442,6 +442,8 @@ def world_shapes(doc: dict, lay: dict, grid: list[str], lobby_im: Image.Image, a
     lob, are = doc["rooms"]["lobby"], doc["rooms"]["arena"]
     arena, lobby = lay["arena"], lay["lobby"]
     crop = arena.rect(are["boss_crop_px"])
+    hall_detail = Image.open(OUT_PNG_DIR / "lobby-detail.webp").convert("RGB")
+    detail_fit = Fit(lobby.h / hall_detail.height, lobby.x, lobby.y, hall_detail.size)
 
     # Every walkable lobby tile lies inside the painted floor -- the renderer's boot check,
     # proven here so the >= COVER rule can never ship a tile that pokes out of the paint.
@@ -473,7 +475,7 @@ def world_shapes(doc: dict, lay: dict, grid: list[str], lobby_im: Image.Image, a
         "floors": [lobby.rect(r) for r in lob["floor_px"]],
         "gate_imgs": gate_imgs, "lobby_gates": lobby_gates, "gate_colours": gate_colours,
         "crop": crop, "platform": arena.ellipse(are["platform_ellipse_px"]),
-        "lobby_lights": lights(lobby_im, lobby, lob["lights_px"]),
+        "lobby_lights": lights(hall_detail, detail_fit, lob["detail_lights_px"]),
         "arena_lights": lights(arena_im, arena, are["lights_px"]),
     }
 
@@ -677,7 +679,7 @@ def emit_ts(lay: dict, shapes: dict, void: dict[str, str], lobby_im: Image.Image
 // `?no-inline` keeps every painting a hashed file under /assets/ (served immutable by
 // app/public/_headers) rather than a base64 string in the bundle, whatever its size.
 import arenaDetail from './rooms/arena-detail.webp?no-inline';
-{gate_imports}import lobbyPng from './rooms/lobby.png?no-inline';
+{gate_imports}import lobbyDetail from './rooms/lobby-detail.webp?no-inline';
 
 /** A painting placed in the world: `<image href={{src}} x={{x}} y={{y}} width={{w}} height={{h}}>`. */
 export interface ImgRect {{
@@ -718,12 +720,10 @@ export interface RoomLight {{
 }}
 
 /**
- * The waiting hall ({lobby_im.width}x{lobby_im.height} px), fitted to the room's height at {num(lobby.scale)} units per
- * px, so `y` is `VIEW_LOBBY.y` and `h` is `ROOM_H`, centred in x with {num((lay["units"] - lobby.w) / 2)} units of void
- * each side. Its floor is the {band}-row lobby band. Mount it with `imageRendering: 'auto'`: the
- * painting is not pixel art.
+ * The detailed waiting hall fills the rect measured from the {lobby_im.width}×{lobby_im.height} collision
+ * reference. Its floor is the {band}-row lobby band.
  */
-export const LOBBY_IMG: ImgRect = {img("lobbyPng", lob)};
+export const LOBBY_IMG: ImgRect = {img("lobbyDetail", lob)};
 
 /**
  * The detailed arena repaint fills the {arena_im.width}×{arena_im.height} world-unit rect measured from the
@@ -770,7 +770,7 @@ export const ARENA_LIGHTS: readonly RoomLight[] = {rows(shapes["arena_lights"])}
 
 // Warm the paintings at import, so the first mount of either room does not flash void.
 if (typeof Image !== 'undefined') {{
-  for (const src of [lobbyPng, arenaDetail, {gate_names}]) new Image().src = src;
+  for (const src of [lobbyDetail, arenaDetail, {gate_names}]) new Image().src = src;
 }}
 '''
 

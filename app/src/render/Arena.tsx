@@ -1137,9 +1137,7 @@ export function Arena({
               raider who walked through started a twenty-second clock the arena account
               carries, and the one still here needs to see it where the decision is made —
               over the gate that raid went through (`arena.difficulty`, locked by then), in
-              digits, not in a corner. The static room's exclamation marks stand down while
-              this stands (`.is-mustering .gate-mark`). One `<text>` per tick, ten times a
-              second, on a node the static layer does not own. */}
+              digits below its difficulty plaque. The clock updates independently of the static room. */}
           {shown === 'lobby' && !inRoom && arena.phase === PHASE_MUSTERING && raidGate !== undefined && (
             <g
               className="gate-clock"

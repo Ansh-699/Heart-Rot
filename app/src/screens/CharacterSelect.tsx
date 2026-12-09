@@ -16,6 +16,9 @@
  * read at a glance in a crowd of twenty.
  */
 
+import type { CSSProperties } from 'react';
+import { RaiderSprite } from '../render/Knight';
+import type { SkinId } from '../render/knights.gen';
 import { useSelect, useStore } from '../state/store';
 
 /**
@@ -29,49 +32,36 @@ import { useSelect, useStore } from '../state/store';
  * consumer ever appears, move the array into `@heartrot/client` next to the map table.
  */
 export const SKIN_COLORS = ['#5aa9e6', '#e6a25a', '#7fd48b'] as const;
-/** The chips' names, for the landing's picker and this screen's cards alike. */
-export const SKIN_NAMES = ['Cobalt', 'Nocturne', 'Argent'] as const;
+/** Marker names in on-chain skin ID order. */
+const SKIN_NAMES = ['Cobalt', 'Nocturne', 'Argent'] as const;
 
-const SKINS = [
-  { name: 'Cobalt', note: 'Blue.' },
-  { name: 'Nocturne', note: 'Amber on black.' },
-  { name: 'Argent', note: 'Green-silver.' },
-] as const;
+export function MarkerPicker() {
+  const store = useStore();
+  const skinId = useSelect((s) => s.skinId);
+  return (
+    <fieldset className="raid-markers">
+      <legend>Your marker</legend>
+      {SKIN_NAMES.map((name, index) => (
+        <label key={name} style={{ '--marker-color': SKIN_COLORS[index] } as CSSProperties}>
+          <input type="radio" name="marker" checked={index === skinId} onChange={() => store.setSkin(index)} />
+          <svg className="marker-portrait" viewBox="-26 -29 52 52" aria-hidden="true">
+            <RaiderSprite skin={index as SkinId} />
+          </svg>
+          <span className="marker-name">{name}</span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
 
 export function CharacterSelect({ logout }: { logout?: () => Promise<void> }) {
   const store = useStore();
-  const skinId = useSelect((s) => s.skinId);
 
   return (
     <section className="card">
-      <p className="eyebrow">Choose a marker</p>
       <h2>Character select</h2>
-
-      <div className="skins">
-        {SKINS.map((skin, index) => (
-          <button
-            key={skin.name}
-            className="skin"
-            aria-pressed={index === skinId}
-            onClick={() => store.setSkin(index)}
-          >
-            {/* The chip is the colour, full stop — the same fill the renderer gives your
-                circle. `aria-pressed` above is what announces the selection; this is
-                decorative. */}
-            <span
-              className="skin-chip"
-              style={{ background: SKIN_COLORS[index] }}
-              role="presentation"
-            />
-            <b>
-              {index + 1}. {skin.name}
-            </b>
-            <span className="fine">{skin.note}</span>
-          </button>
-        ))}
-      </div>
-
-      <p className="fine">Colour is cosmetic.</p>
+      <MarkerPicker />
+      <p className="fine">Your marker identifies you in the party.</p>
 
       <button className="btn btn-primary" onClick={() => void store.join()}>
         Take a seat

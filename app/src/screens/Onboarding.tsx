@@ -2,12 +2,11 @@ import { useEffect, useRef } from 'react';
 import type { RaidWallet } from '../App';
 import { useLeaderboard } from '../net/leaderboard';
 import { useSelect, useStore } from '../state/store';
-import { SKIN_COLORS, SKIN_NAMES } from './CharacterSelect';
+import { MarkerPicker } from './CharacterSelect';
 
 export function Onboarding({ wallet }: { wallet?: RaidWallet }) {
   const store = useStore();
   const busy = useSelect((s) => s.status === 'joining');
-  const skinId = useSelect((s) => s.skinId);
   const { total } = useLeaderboard();
   const asked = useRef(false);
   const authenticated = wallet?.authenticated ?? false;
@@ -33,17 +32,8 @@ export function Onboarding({ wallet }: { wallet?: RaidWallet }) {
     <section className="card raid-recruit">
       <p className="eyebrow">Online co-op · Solana devnet</p>
       <h2>The raid hall</h2>
-      <p className="lede">Face the many-headed Heartrot together. Break its armor, dodge the volleys, and strike the exposed core.</p>
-      <fieldset className="raid-markers">
-        <legend>Your marker</legend>
-        {SKIN_COLORS.map((color, index) => (
-          <label key={color}>
-            <input type="radio" name="marker" checked={index === skinId} onChange={() => store.setSkin(index)} />
-            <span className="raid-swatch" style={{ backgroundColor: color }} />
-            {SKIN_NAMES[index]}
-          </label>
-        ))}
-      </fieldset>
+      <p className="lede">Choose your archer, then head north. The first player through a gate sets the difficulty for the party.</p>
+      <MarkerPicker />
       <div className="row">
         <button className="btn btn-primary" onClick={enter} disabled={busy}>
           {busy ? 'Taking a seat…' : authenticated ? 'Join raid' : 'Play as guest'}

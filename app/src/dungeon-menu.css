@@ -146,22 +146,38 @@
 .guide-note { text-transform: none; letter-spacing: 0; color: #b4a89b; }
 .dungeon-loading { display: grid; height: 100dvh; place-items: center; background: #17171b; color: #d6b890; font: 13px var(--pixel); }
 
-.raid-antechamber { --panel: #211f20; --line: #53473d; --ink: #f0dfc5; --muted: #b9ad9c; --dim: #b0a18f; --flesh: #e2b894; --ground: #151417; background: linear-gradient(90deg,#151419ad,#1514195e), url('/dungeon/threshold.webp') center/cover; }
+.raid-antechamber { --panel: #211f20; --line: #53473d; --ink: #f0dfc5; --muted: #b9ad9c; --dim: #b0a18f; --flesh: #e2b894; --ground: #151417; background: linear-gradient(90deg,#111216ab,transparent 72%), url('./render/rooms/lobby-detail.webp') center/cover; }
 .raid-antechamber .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #5e50404d; background: #161518f0; }
 .raid-back { color: #ead8be; text-decoration: none; font: 11px var(--mono); }
 .raid-antechamber .card { background: #1c1b1df5; border: 1px solid #755c45; border-radius: 0; box-shadow: 0 12px 48px #14111399; }
-.raid-antechamber .card h2 { font: 400 44px/1 var(--display); letter-spacing: 0; }
+.raid-antechamber .card h2 { color: var(--parchment); font: 400 clamp(40px, 4.5vw, 62px)/.98 var(--display); letter-spacing: 0; }
 .raid-antechamber .card .lede { font: 18px/1.5 Georgia,serif; }
 .raid-antechamber .card .btn { border-radius: 0; }
 .raid-antechamber .card .btn-primary { color: #fff0d7; background: #a7453f; border-color: #cc7d67; }
 .raid-antechamber .link { cursor: pointer; background: none; border: none; color: #debd94; font: 11px var(--mono); text-decoration: underline; }
-.raid-recruit .row { gap: 10px; }
-.raid-markers { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; border: 0; margin: 0; }
-.raid-markers legend { color: #c2aa8d; padding: 0 0 8px; font: 10px var(--pixel); }
-.raid-markers label { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid #51463c; cursor: pointer; font-size: 11px; }
-.raid-markers label:has(:checked), .raid-markers label:focus-within { border-color: #d6ab7e; }
-.raid-markers input { position: absolute; opacity: 0; }
-.raid-swatch { width: 9px; height: 9px; }
+.raid-antechamber .main > .card:has(.raid-markers) {
+  width: min(100%, 460px); box-sizing: border-box; padding: clamp(20px, 3vw, 36px);
+  border-top: 2px solid #ba936c; background: linear-gradient(140deg, #242222fa, #15161afa);
+}
+@media (min-width: 850px) {
+  .raid-antechamber .main > .card:has(.raid-markers) { margin-inline-start: clamp(12px, 5vw, 90px); }
+}
+.raid-recruit .row { gap: 10px; align-items: center; }
+.raid-recruit .row .btn { min-height: 44px; }
+.raid-recruit .row .link { min-height: 44px; margin-left: auto; }
+.raid-markers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; min-width: 0; padding: 0; border: 0; margin: 0; }
+.raid-markers legend { color: #c2aa8d; padding: 0 0 8px; font: 11px var(--pixel); }
+.raid-markers label {
+  position: relative; display: grid; justify-items: center; padding: 4px 2px 8px;
+  color: #c5beaf; background: radial-gradient(ellipse at 50% 85%, #373133, #1d1d21 75%);
+  border: 1px solid #51463c; cursor: pointer;
+}
+.raid-markers label:has(:checked) { color: #fff2d8; border-color: var(--marker-color); box-shadow: inset 0 -2px var(--marker-color); }
+.raid-markers label:has(:focus-visible) { outline: 2px solid #f5ca87; outline-offset: 2px; }
+.raid-markers input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.marker-portrait { width: min(100%, 80px); aspect-ratio: 1; }
+.marker-name { display: flex; align-items: center; gap: 5px; font: 11px/1.2 var(--mono); }
+.marker-name::before { content: ''; width: 6px; height: 6px; background: var(--marker-color); }
 .warming .label { font: 13px var(--pixel); }
 .warming .row { gap: 12px; align-items: center; }
 
@@ -205,6 +221,12 @@
   .atlas-floor strong { font-size: 26px; }
 }
 @media (max-height: 500px) and (orientation: landscape) {
+  .raid-antechamber .main:has(> .card) { padding: 8px 16px; }
+  .raid-antechamber .main > .card:has(.raid-markers) { width: min(100%, 590px); padding: 12px 18px; gap: 6px; }
+  .raid-antechamber .card h2 { font-size: 34px; }
+  .raid-antechamber .card .lede { font-size: 16px; line-height: 1.35; }
+  .raid-markers legend { padding-bottom: 3px; }
+  .marker-portrait { width: 44px; }
   .menu-bar-inner { min-height: 46px; }
   .threshold-inner { min-height: 292px; padding-block: 17px; }
   .threshold h1 { font-size: clamp(62px,10vw,100px); }

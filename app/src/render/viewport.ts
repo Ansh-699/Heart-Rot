@@ -182,8 +182,8 @@ export const KEEP: Readonly<Record<Room, ViewRect>> = {
  *
  * The fitted box grows past the room only where {@link KEEP} forces it, and the surplus
  * is world space the room does not fill. Narrower than the keep's own aspect the box grows
- * on y, all of it ABOVE the room (the fit is bottom-anchored, so the surplus lands over
- * the tower and the boss's ceiling rather than under the bottom wall): `1024/a - 656`,
+ * on y by `1024/a - 656`, above the bottom-anchored room on desktop. The portrait lobby
+ * shares that surplus above and below its painted hall. The desktop surplus stays
  * inside 256 for **aspect >= 1.12**. Wider than the room it grows on x: `(656a - 1024) / 2`
  * per side for room B past 16:9, inside 256 up to **aspect 2.34**; room A's keep is only
  * 480 tall, so its box stays 1024 wide up to aspect 2.13 and its surplus `(480a - 1024) / 2`
@@ -207,6 +207,8 @@ export const VIEW_BLEED = 256;
 export interface Fit extends ViewRect {
   /** CSS pixels per arena unit. Uniform -- the fitted box never stretches. */
   readonly scale: number;
+  /** The portrait waiting hall leaves space for the HUD above and touch controls below. */
+  readonly portraitLobby: boolean;
 }
 
 /** `v` clamped into `[lo, hi]`, which is what a box edge does against its keep. */
@@ -224,20 +226,22 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v
  * Bottom-anchored: the box rests on the room's bottom edge and any surplus lands above,
  * where the gate tower and the boss's masonry are authored to leave the frame -- then
  * clamped so the keep is inside it, which on a wide stage is what places the crop.
- * The separate chambers use their entire painted rectangle, centred on both axes.
+ * The separate chambers and the portrait lobby centre their entire painted rectangle.
  */
 export function fitViewBox(room: Room, stageW: number, stageH: number, chamber?: ViewRect): Fit {
   const v = chamber ?? VIEWS[room];
   const k = chamber ?? KEEP[room];
   const a = stageW / stageH;
+  const portraitLobby = room === 'lobby' && !chamber && a < 1;
   const h = Math.max(Math.min(v.h, v.w / a), k.h, k.w / a);
   const w = h * a;
   return {
     x: clamp(v.x + v.w / 2 - w / 2, k.x + k.w - w, k.x),
-    y: chamber ? v.y + (v.h - h) / 2 : clamp(v.y + v.h - h, k.y + k.h - h, k.y),
+    y: chamber || portraitLobby ? v.y + (v.h - h) / 2 : clamp(v.y + v.h - h, k.y + k.h - h, k.y),
     w,
     h,
     scale: stageW / w,
+    portraitLobby,
   };
 }
 
@@ -265,6 +269,7 @@ export function useViewport(
     const box = stage.current;
     const el = svg.current;
     if (!box || !el) return;
+    box.toggleAttribute('data-lobby-hall', room === 'lobby' && !chamber);
 
     if (import.meta.env.DEV) {
       if (el.getAttribute('preserveAspectRatio') === 'none') {
@@ -288,6 +293,8 @@ export function useViewport(
       // blanks the scene and reports nothing.
       if (!(width >= 1) || !(height >= 1)) return;
       const b = fitViewBox(room, width, height, chamber);
+      box.toggleAttribute('data-portrait-lobby', b.portraitLobby);
+      if (b.portraitLobby) box.style.setProperty('--hall-height', `${VIEW_LOBBY.h * b.scale}px`);
       el.setAttribute('viewBox', `${b.x} ${b.y} ${b.w} ${b.h}`);
       el.style.setProperty('--vp-scale', String(b.scale));
       for (const node of el.querySelectorAll('.vp-void')) {
@@ -336,6 +343,9 @@ if (import.meta.env.DEV) {
   );
   ok(VIEW_ARENA.y + VIEW_ARENA.h === PIT_BOT + 1, 'the arena frame sits on the pit rim');
   ok(VIEW_LOBBY.y + VIEW_LOBBY.h === LOBBY_BOT + 1 + LOBBY_FOOT, 'the lobby frame sits below the floor band');
+  const phone = fitViewBox('lobby', 390, 844);
+  ok(phone.portraitLobby && phone.y + phone.h / 2 === VIEW_LOBBY.y + VIEW_LOBBY.h / 2,
+    'the portrait hall sits between the HUD and the touch controls');
 
   // THE BOSS IS INSIDE ITS OWN FRAME. The sweep below walks PLAYER stands, and the boss is
   // not one, so nothing anywhere proved the creature fits — `gen_map.validate()` cannot see

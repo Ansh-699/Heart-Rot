@@ -456,7 +456,7 @@ def prop_frames(lobby: Image.Image) -> tuple[Image.Image, dict[str, tuple[int, i
 
 def lobby_fit() -> tuple[float, float, float, float]:
     """`LOBBY_IMG` off rooms.gen.ts: (x, y, w, h) in world units."""
-    m = re.search(r"LOBBY_IMG: ImgRect = \{ src: lobbyPng, x: ([\d.]+), y: ([\d.]+), w: ([\d.]+), h: ([\d.]+) \}", ROOMS_TS.read_text())
+    m = re.search(r"LOBBY_IMG: ImgRect = \{ src: \w+, x: ([\d.]+), y: ([\d.]+), w: ([\d.]+), h: ([\d.]+) \}", ROOMS_TS.read_text())
     if m is None:
         raise SystemExit("gen_side_rooms: LOBBY_IMG not found in rooms.gen.ts; run gen_rooms.py first")
     return tuple(float(v) for v in m.groups())  # type: ignore[return-value]

@@ -10,7 +10,7 @@ import arenaDetail from './rooms/arena-detail.webp?no-inline';
 import gate0Png from './rooms/gate0.png?no-inline';
 import gate1Png from './rooms/gate1.png?no-inline';
 import gate2Png from './rooms/gate2.png?no-inline';
-import lobbyPng from './rooms/lobby.png?no-inline';
+import lobbyDetail from './rooms/lobby-detail.webp?no-inline';
 
 /** A painting placed in the world: `<image href={src} x={x} y={y} width={w} height={h}>`. */
 export interface ImgRect {
@@ -51,12 +51,10 @@ export interface RoomLight {
 }
 
 /**
- * The waiting hall (1695x1086 px), fitted to the room's height at 0.6041 units per
- * px, so `y` is `VIEW_LOBBY.y` and `h` is `ROOM_H`, centred in x with 0.0663 units of void
- * each side. Its floor is the 16-row lobby band. Mount it with `imageRendering: 'auto'`: the
- * painting is not pixel art.
+ * The detailed waiting hall fills the rect measured from the 1695×1086 collision
+ * reference. Its floor is the 16-row lobby band.
  */
-export const LOBBY_IMG: ImgRect = { src: lobbyPng, x: 0.0663, y: 320, w: 1023.8674, h: 656 };
+export const LOBBY_IMG: ImgRect = { src: lobbyDetail, x: 0.0663, y: 320, w: 1023.8674, h: 656 };
 
 /**
  * The detailed arena repaint fills the 1122×612 world-unit rect measured from the
@@ -109,17 +107,17 @@ export const BOSS_CROP: WorldRect = { x: 353, y: 50, w: 318, h: 604 };
 
 /** The lobby's painted torches, for the glow the room hangs under each. */
 export const LOBBY_LIGHTS: readonly RoomLight[] = [
-  { x: 79.1971, y: 707.1971, r: 57.3849, color: '#fcd37b' },
-  { x: 942.9908, y: 707.1971, r: 57.3849, color: '#fde386' },
-  { x: 174.6372, y: 550.7477, r: 48.3241, color: '#facf81' },
-  { x: 316.5893, y: 551.3517, r: 48.3241, color: '#fcdb77' },
-  { x: 437.3996, y: 551.3517, r: 48.3241, color: '#fcd77b' },
-  { x: 585.3923, y: 551.3517, r: 48.3241, color: '#fddb83' },
-  { x: 706.2026, y: 551.3517, r: 48.3241, color: '#fdb57b' },
-  { x: 848.1547, y: 551.9558, r: 48.3241, color: '#fea573' },
-  { x: 442.8361, y: 884.1842, r: 51.3444, color: '#fcdf8d' },
-  { x: 581.1639, y: 884.1842, r: 51.3444, color: '#fdd985' },
-  { x: 160.14, y: 857.6059, r: 42.2836, color: '#f6b15c' },
+  { x: 79.9214, y: 710.0362, r: 58.0765, color: '#fffcad' },
+  { x: 943.1488, y: 710.0362, r: 58.0765, color: '#ffffb5' },
+  { x: 174.9556, y: 552.3058, r: 48.837, color: '#fffda8' },
+  { x: 317.5069, y: 552.3058, r: 48.837, color: '#fffda6' },
+  { x: 435.6397, y: 552.3058, r: 48.837, color: '#fffbb5' },
+  { x: 586.7705, y: 552.3058, r: 48.837, color: '#fffeb2' },
+  { x: 706.8832, y: 552.3058, r: 48.837, color: '#fffa99' },
+  { x: 848.1146, y: 552.3058, r: 48.837, color: '#fffeb7' },
+  { x: 442.2393, y: 887.5654, r: 52.1368, color: '#ffffb4' },
+  { x: 580.8309, y: 887.5654, r: 52.1368, color: '#ffffb1' },
+  { x: 123.4788, y: 861.827, r: 42.8974, color: '#fffe9b' },
 ];
 
 /** The arena's painted braziers, likewise. */
@@ -139,5 +137,5 @@ export const ARENA_LIGHTS: readonly RoomLight[] = [
 
 // Warm the paintings at import, so the first mount of either room does not flash void.
 if (typeof Image !== 'undefined') {
-  for (const src of [lobbyPng, arenaDetail, gate0Png, gate1Png, gate2Png]) new Image().src = src;
+  for (const src of [lobbyDetail, arenaDetail, gate0Png, gate1Png, gate2Png]) new Image().src = src;
 }
