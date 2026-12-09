@@ -1,8 +1,10 @@
 # HEARTROT
 
-A pixel-art co-op dungeon raid on Solana devnet. Up to 20 archers share one arena. The first player through a gate selects Easy, Medium or Hard for the party. Break the thorn clusters to thin the volleys, open the torso and shoot the exposed heart.
+A pixel-art co-op dungeon raid on Solana devnet. Up to 20 archers share one arena. The first player through a gate selects Easy, Medium or Hard for the party. Watch which hand rises before a slam. Break the thorn clusters to thin the volleys, then shoot the ruby heart when its brass shutters draw apart.
 
-![Two archers fire a piercing beam across the Heartrot arena](docs/art/shipped/coop-raid.webp)
+![Two archers fighting Heartrot in the dungeon](docs/art/shipped/coop-raid.webp)
+
+[Watch the 1080p co-op raid with game audio](docs/art/shipped/raid-motion.mp4) · [See the archery range](docs/art/shipped/archery-range.webp)
 
 ## Play
 
@@ -17,7 +19,7 @@ Select **Enter raid**, choose a marker, then play as a guest or sign in with a w
 | Cast Heartburst at full charge | Q |
 | Inspect your signed transactions | Backtick, then select a signature |
 
-The original charged beam, movement and bow shots work with the existing raid program. In an arena running the upgraded rules, consecutive hits and well-timed dodges charge Heartburst. Its shockwave damages nearby boss parts, clears nearby projectiles and can finish the exposed core. Breaking boss parts unlocks blessings for contributing players. Fletching raises arrow damage, Vitality raises health and Resonance strengthens the next bursts. The HUD reads these values from each player's seat. Upgrading the public program and frontend is a separate release.
+The original charged beam, movement and bow shots work with the existing raid program. In an arena running the upgraded rules, consecutive hits and well-timed dodges charge Heartburst. Its shockwave damages nearby boss parts, clears nearby projectiles and can finish the exposed core. Breaking boss parts unlocks blessings for contributing players. Fletching raises arrow damage, Vitality raises health and Resonance strengthens the next bursts. The HUD reads these values from each player's seat. When a shot lands, the damage number comes from the change in that archer’s recorded damage. Both players see the boss shed the same broken parts. Upgrading the public program and frontend is a separate release.
 
 ## What goes on chain
 
@@ -85,10 +87,11 @@ The SBF build embeds the public key of the treasury allowed to open matches. `wo
 
 The browser tests start an offline Surfpool validator, load the compiled SBF program and use two independent guest sessions. They seed the encounter and supply the tick clock. All player inputs still go through the frontend signer, and the tests inspect transaction receipts and account state.
 
-With a local frontend running, Chrome installed and Playwright available through `PW_HOME`, run the two probes.
+The range test holds back a submission and checks that both clients register the practice hit after the signed shot reaches the validator. Run the browser tests against a local frontend with Chrome and Playwright installed.
 
 ```sh
 PW_HOME=/path/to/playwright-project node scripts/dungeon-e2e.mjs http://127.0.0.1:5173
+PW_HOME=/path/to/playwright-project node scripts/range-e2e.mjs http://127.0.0.1:5173
 PW_HOME=/path/to/playwright-project node scripts/dungeon-frames.mjs http://127.0.0.1:5173
 ```
 

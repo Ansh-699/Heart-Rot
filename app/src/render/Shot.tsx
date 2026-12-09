@@ -60,16 +60,8 @@
  * enters (`raycastBeam` is the mirror), so what is drawn is the whole line: from the bow to
  * the wall or the ray's full length — never to the creature, because the beam does not
  * stop there — as a white stroke inside a cyan one, swelling and gone in {@link BEAM_MS}.
- * Light is instant, so the strike is drawn at LAUNCH: a flash on every part the line
- * entered, and on the orb, with the class's `superDamage` over each. The arrow still
- * flies, along the beam, and lands as a miss at its end. Those per-part numbers are the
- * one place this file estimates damage, and the chain's sum for that shot is consumed
- * silently ({@link beamed}) — the sum landing on a wall 900 units past the creature is the
- * only alternative, and it is wrong in the same place every time. The one exception is a
- * super the chain REFUSED: `NotCharged`, a step still in flight, and `App.tsx` resends one
- * tier down. The beam's numbers are then the wrong ones and the chain's is the only right
- * one, so {@link beamDowngraded} hands that diff back to the counter, at the part the
- * plain ray finds.
+ * Each crossed part flashes at launch. The confirmed damage increase for the entire
+ * beam appears over the boss when the roster update arrives.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
@@ -82,17 +74,16 @@ import {
   VENT_OPEN,
   ZONE_ARENA,
   ZONE_LOBBY,
+  ZONE_RANGE,
   sideRoomOf,
   aimSelfCheck,
   chargedDamage,
-  CLASS_MASK,
-  CLASS_DAMAGE,
   classOf,
   decodeAim,
   landingOf,
   raycastBeam,
   raycastShot,
-  superDamage,
+  shotAdvanced,
   type BossAccount,
   type Landing,
   type PlayerSlot,
@@ -281,7 +272,7 @@ interface Flight {
   y1: number;
   ms: number;
   /** What the arrival means, resolved at launch against the vent as it stood then. */
-  hit: Landing;
+  hit: Landing | null;
   /** The terminus was the core — `coreHit` rather than `hitPart` when it lands. */
   core: boolean;
   /** Tier 1 and up are drawn big, and the local seat's hit stops the frame. */
@@ -292,16 +283,13 @@ interface Flight {
   landed: boolean;
 }
 
-/** The class byte alone, for a seat the roster does not hold: an archer, this game's only class. */
-const ARCHER_SLOT = { classAim: CLASS_MASK } as const;
-
 /** What {@link fireLocal} needs to draw a shot the instant the key goes down. */
 export interface LocalShot {
   readonly seat: number;
   /** The PREDICTED position — the knight the player is watching, not the one Singapore has. */
   readonly x: number;
   readonly y: number;
-  /** The exact `i8` pair that went on the wire (or would have, for a practice shot). */
+  /** The aim vector carried by the signed release. */
   readonly dx: number;
   readonly dy: number;
   /** The tier byte that went with it. */
@@ -311,11 +299,8 @@ export interface LocalShot {
 /**
  * Draw the local player's shot NOW.
  *
- * Call it from `App.tsx`'s `onShoot` — for a real shot AND for a practice shot the client
- * deliberately does not send (spec §6.1: the waiting area, the muster, and a seat that
- * never crossed the gate). This file cannot tell the two apart and must not: the arrow is
- * the answer to "is the key bound", and the damage number — which only ever comes from
- * `damageDealt` — is the answer to "did it hurt anything".
+ * App calls this from onTrigger to draw a bow release before its transaction lands.
+ * The player account supplies practice target confirmations and raid damage totals.
  *
  * A module-scope sink rather than a ref threaded through `App` -> `World` -> `Arena`: there
  * is exactly one arena renderer on a page, and this is one import and one call at the site
@@ -326,13 +311,7 @@ export function fireLocal(shot: LocalShot): void {
   sink?.(shot);
 }
 
-/**
- * The local seat's last super was refused and is being resent as a charged or plain
- * shot. Call it from `App.tsx`'s downgrade, before the resend: the chain's `damageDealt`
- * diff for the shot that actually lands is then drawn, at the terminus the plain ray
- * finds — not swallowed as the beam's sum, and not floated over the beam's wall. The beam
- * itself is cancelled with it, so the shooter stops seeing a line no peer ever drew.
- */
+/** Cancel the local beam and retarget its damage label when the server downgrades the shot. */
 export function beamDowngraded(): void {
   unbeam?.();
 }
@@ -432,31 +411,16 @@ export function Shot({
   const beamCore = useRef<Array<SVGLineElement | null>>([]);
   const beamAt = useRef<Array<SVGGElement | null>>([]);
   const beamSpark = useRef<Array<SVGGElement | null>>([]);
-  const beamNum = useRef<Array<SVGGElement | null>>([]);
-  const beamText = useRef<Array<SVGTextElement | null>>([]);
 
   const flights = useRef<Array<Flight | null>>(Array.from({ length: MAX_SEATS }, () => null));
   /** Last drawn terminus per seat — where a damage number belongs. */
   const endAt = useRef<Array<{ x: number; y: number } | null>>(
     Array.from({ length: MAX_SEATS }, () => null),
   );
-  /**
-   * The seat's last launch was a beam, whose numbers were drawn per part at launch. The
-   * chain's `damageDealt` diff for it is then the SUM of every part it took, and the only
-   * point this file has for it is the arrow's terminus — a wall far past the creature. So
-   * that one diff advances the baseline and draws nothing. Cleared by the next launch of
-   * any tier, which is the next shot that can move the counter — or by
-   * {@link beamDowngraded}, when the chain refused the super and a lesser shot is the one
-   * that will move it.
-   */
-  const beamed = useRef<boolean[]>(Array.from({ length: MAX_SEATS }, () => false));
   /** The local seat's last `fireLocal`, so a downgrade can re-aim its terminus. */
   const localShot = useRef<LocalShot | null>(null);
 
-  // The diff baselines. `null` means "not seeded yet": the first payload seeds and fires
-  // nothing, which is what stops a mid-fight join replaying the last volley.
-  const seenShot = useRef<Array<number | null>>(Array.from({ length: MAX_SEATS }, () => null));
-  const seenDealt = useRef<Array<number | null>>(Array.from({ length: MAX_SEATS }, () => null));
+  const seenRoster = useRef(players);
 
   // Latest boss, read by `fireLocal` without rebuilding the sink on every notification.
   const bossRef = useRef(boss);
@@ -491,7 +455,8 @@ export function Shot({
    * hit stop and the kick are `Arena`'s, keyed here because this is where the arrival is
    * known. Remote arrivals are silent: twenty seats landing is not twenty cues.
    */
-  const land = (seat: number, hit: Landing, core: boolean, tier: ShotTier): void => {
+  const land = (seat: number, hit: Landing | null, core: boolean, tier: ShotTier): void => {
+    if (hit === null) return;
     if (seat === localSeat && hit === 'hit') {
       play(core ? 'coreHit' : 'hitPart');
       if (tier >= 1) {
@@ -551,16 +516,7 @@ export function Shot({
     }
   };
 
-  /**
-   * The beam's strike, drawn at launch because light is instant: a flash on every part the
-   * line entered and on the orb, each placed where the beam passes nearest the thing it
-   * struck, with the class's super damage over each part. The orb takes a number only when
-   * the vent stood open as the beam left — the same state {@link landingOf} judges an arrow
-   * by. Sealed, it takes the absorb ring and no number: the chain may open the vent on this
-   * very beam and score the core (`shoot.rs::fire` re-reads the vent after the parts fall),
-   * and that is a number this file cannot know. The local seat's strike is the one that is
-   * heard and felt, exactly as its arrow's landing is.
-   */
+  /** Draw the light crossing each part. Only a roster update reports damage. */
   const strike = (
     seat: number,
     x: number,
@@ -569,7 +525,6 @@ export function Shot({
     ey: number,
     hits: readonly number[],
     core: boolean,
-    cls: number,
   ): void => {
     const b = bossRef.current;
     const open = b.ventOpen === VENT_OPEN;
@@ -582,7 +537,6 @@ export function Shot({
         sp.style.color = hit === 'hit' ? BEAM_HIT : SPARK_ABSORB;
         spark(sp, hit);
       }
-      if (hit === 'hit') rise(beamNum.current[spot], beamText.current[spot], px, py, superDamage(cls), cls);
     };
     for (const i of hits) {
       const r = PART_HITBOXES[i]!;
@@ -642,12 +596,21 @@ export function Shot({
     }
 
     const b = bossRef.current;
-    beamed.current[seat] = tier === 2;
     let end: { readonly x: number; readonly y: number };
-    let hit: Landing;
+    let hit: Landing | null;
     let core: boolean;
     let dummy: number | null = null;
-    if (tier === 2) {
+    const zone = players.slots[seat]?.zone;
+    const chamber = zone === undefined ? null : roomRay(zone, x, y, dx, dy);
+    if (chamber !== null) {
+      end = chamber.end;
+      core = false;
+      // The local tracer forecasts its terminus. Only the signed release can move the target.
+      const preview = zone === ZONE_RANGE && seat === localSeat;
+      hit = preview ? null : chamber.dummy === null ? 'miss' : 'hit';
+      dummy = preview ? null : chamber.dummy;
+      if (tier === 2) drawBeam(seat, x, y, end.x, end.y);
+    } else if (tier === 2) {
       // The beam does not stop on the creature, so its END is a wall or the ray's full
       // length and the arrow's arrival there is a miss by construction; what it struck is
       // drawn now, where it stands, because the light is already there.
@@ -656,7 +619,7 @@ export function Shot({
       hit = 'miss';
       core = false;
       drawBeam(seat, x, y, end.x, end.y);
-      strike(seat, x, y, end.x, end.y, ray.hits, ray.core, cls);
+      strike(seat, x, y, end.x, end.y, ray.hits, ray.core);
     } else {
       const ray = raycastShot(x, y, dx, dy, b.parts, b.x, b.y);
       end = ray;
@@ -665,17 +628,7 @@ export function Shot({
       // the same reason the position is — this is the state the shot was fired into.
       hit = landingOf(ray, b.ventOpen);
       core = ray.core;
-      // Inside a side room the walls are the painting's, not the grid's, and the range has
-      // straw to stop an arrow: the room cuts the ray where its own geometry says, and a
-      // struck straw man lands as a hit. Client geometry over an on-chain shot, as above.
-      const zone = players.slots[seat]?.zone;
-      const room = zone === undefined ? null : roomRay(zone, x, y, dx, dy, end);
-      if (room !== null) {
-        end = room.end;
-        hit = room.dummy === null ? 'miss' : 'hit';
-        core = false;
-        dummy = room.dummy;
-      }
+
     }
     endAt.current[seat] = { x: end.x, y: end.y };
 
@@ -723,8 +676,7 @@ export function Shot({
       flights.current[seat] = null;
       land(seat, hit, core, tier);
       if (dummy !== null) {
-        dummyStruck(dummy);
-        showDamage(seat, strawDamage(seat, tier), classOf(players.slots[seat] ?? ARCHER_SLOT));
+        dummyStruck(dummy, dx, dy);
       }
       return;
     }
@@ -770,8 +722,7 @@ export function Shot({
     };
     unbeam = () => {
       const shot = localShot.current;
-      if (localSeat === undefined || shot === null || !beamed.current[localSeat]) return;
-      beamed.current[localSeat] = false;
+      if (localSeat === undefined || shot?.tier !== 2) return;
       // The super never happened, so neither did its beam: no peer draws one — they draw a
       // charged arrow from the resend's bytes — and the shooter is the only screen with a
       // line across the room. Cancelling the fade and the two swells drops the lines back to
@@ -800,57 +751,48 @@ export function Shot({
     const reseed = epoch.current !== feedEpoch;
     epoch.current = feedEpoch;
 
-    for (let seat = 0; seat < MAX_SEATS; seat++) {
-      const slot = players.slots[seat];
-      if (slot === undefined || !slot.occupied) {
-        seenShot.current[seat] = null;
-        seenDealt.current[seat] = null;
-        continue;
-      }
-
-      const lastShot = seenShot.current[seat] ?? null;
-      const lastDealt = seenDealt.current[seat] ?? null;
-      seenShot.current[seat] = slot.lastShotTick;
-      seenDealt.current[seat] = slot.damageDealt;
-
-      // A reconnect re-delivers state this client already drew. Seed, never fire.
-      if (reseed || lastShot === null || lastDealt === null) continue;
+    const previous = seenRoster.current;
+    seenRoster.current = players;
+    if (reseed || previous === players) return;
+    for (const slot of players.slots) {
+      const seat = slot.seat;
+      const old = previous.slots[seat];
+      if (!slot.occupied || !old?.occupied) continue;
+      const lastDealt = old.damageDealt;
+      const fired = shotAdvanced(old, slot);
+      if (!fired && slot.damageDealt === lastDealt) continue;
+      // A released and reoccupied seat can arrive in one roster update.
+      if (!slot.identity.every((byte, i) => byte === old.identity[i])) continue;
 
       // The local seat's arrow is already in the air — drawn from the exact wire vector
       // ~127 ms ago. Drawing its echo too would be two writers on one node and a second
       // arrow out of the same bow.
-      if (slot.lastShotTick > lastShot && seat !== localSeat) {
+      if (fired && seat === localSeat && slot.zone === ZONE_RANGE && inRoom(seat)) {
+        const aim = aimOf(slot);
+        const target = roomRay(slot.zone, slot.x, slot.y, aim[0], aim[1]);
+        if (target && target.dummy !== null) {
+          const tier = slot.superShot ? 2 : slot.chargedShot ? 1 : 0;
+          const spot = impactAt.current[seat];
+          if (spot) spot.style.transform = `translate(${target.end.x}px, ${target.end.y}px)`;
+          land(seat, 'hit', false, tier);
+          dummyStruck(target.dummy, aim[0], aim[1]);
+        }
+      }
+      if (fired && seat !== localSeat) {
         const aim = aimOf(slot);
         // `superShot` / `chargedShot` are the bits the chain set on THIS loose; the next
-        // step clears them. Launched BEFORE the damage check below, so a remote beam's
-        // sum — which arrives in this same payload — is the diff `beamed` swallows.
+        // step clears them. Launch before placing this update’s damage label.
         launch(seat, slot.x, slot.y, aim[0], aim[1], classOf(slot), slot.superShot ? 2 : slot.chargedShot ? 1 : 0);
       }
 
-      // Chain-only, for EVERY seat including the local one: prediction owns no number,
-      // except the beam's, drawn per part at launch — see `beamed`. `dealt` is capped at
-      // the part's remaining HP on chain, so a finishing blow legitimately reads less than
-      // the class damage — shown as-is, never rounded up.
-      if (slot.damageDealt > lastDealt && !beamed.current[seat]) {
+      // A beam pierces to the far wall. Heartburst can damage the boss between shots.
+      // Place their confirmed totals on the creature rather than at the last arrow's end.
+      if (slot.damageDealt > lastDealt) {
+        if (slot.superShot || !fired) endAt.current[seat] = null;
         showDamage(seat, slot.damageDealt - lastDealt, classOf(slot));
       }
     }
   });
-
-  /**
-   * The number, at the terminus this seat's last arrow found. A charged landing — the
-   * class's 2.5x, or a finishing blow that still cleared it — is the one number worth
-   * reading, and `.hr-dmg-charged` (`styles.css`) draws it at 26 px in the vent's yellow.
-   */
-  /**
-   * What the straw took: the tier's damage for the class — the number the boss would show
-   * for the same arrow, so the range teaches the fight's arithmetic. Client arithmetic over an
-   * on-chain shot; the chain scores no straw.
-   */
-  const strawDamage = (seat: number, tier: ShotTier): number => {
-    const cls = classOf(players.slots[seat] ?? ARCHER_SLOT);
-    return tier === 2 ? superDamage(cls) : tier === 1 ? chargedDamage(cls) : CLASS_DAMAGE[cls]!;
-  };
 
   const showDamage = (seat: number, amount: number, cls: number): void => {
     // R3 again: a number floating over the pit while you are still in the waiting area is
@@ -863,7 +805,7 @@ export function Shot({
     rise(damage.current[seat], damageText.current[seat], at.x, at.y, amount, cls);
   };
 
-  /** The number's one-shot, on whichever node is at the point: a seat's, or a beam spot's. */
+  /** Float the seat’s damage label above its impact. */
   const rise = (
     el: SVGGElement | null | undefined,
     text: SVGTextElement | null | undefined,
@@ -905,8 +847,7 @@ export function Shot({
             f.landed = true;
             land(seat, f.hit, f.core, f.tier);
             if (f.dummy !== null) {
-              dummyStruck(f.dummy);
-              showDamage(seat, strawDamage(seat, f.tier), classOf(players.slots[seat] ?? ARCHER_SLOT));
+              dummyStruck(f.dummy, f.x1 - f.x0, f.y1 - f.y0);
             }
           }
           flights.current[seat] = null;
@@ -1021,23 +962,12 @@ export function Shot({
           </g>
         ))}
 
-        {/* The beam's strike pool: one spot per part and one for the orb, shared by every
-            seat, each a spark and a number. Bigger than an arrow's spark — the beam is the
-            widest thing that ever crosses the room, and its mark should be. */}
+        {/* All seats share one beam spark per boss part and one for the core. */}
         {Array.from({ length: BEAM_SPOTS }, (_, spot) => (
-          <g key={spot}>
-            <g ref={(el) => void (beamAt.current[spot] = el)}>
-              <g
-                ref={(el) => void (beamSpark.current[spot] = el)}
-                className="hr-beam-hit"
-                style={{ opacity: 0, color: BEAM_HIT }}
-              >
-                <circle r={16} fill="currentColor" opacity={0.45} />
-                <circle r={6} fill="currentColor" />
-              </g>
-            </g>
-            <g ref={(el) => void (beamNum.current[spot] = el)} style={{ opacity: 0 }}>
-              <text ref={(el) => void (beamText.current[spot] = el)} {...DMG_TEXT} />
+          <g key={spot} ref={(el) => void (beamAt.current[spot] = el)}>
+            <g ref={(el) => void (beamSpark.current[spot] = el)} className="hr-beam-hit" style={{ opacity: 0, color: BEAM_HIT }}>
+              <circle r={16} fill="currentColor" opacity={0.45} />
+              <circle r={6} fill="currentColor" />
             </g>
           </g>
         ))}
@@ -1047,7 +977,7 @@ export function Shot({
   );
 }
 
-/** The damage number's face — one set of attributes for a seat's number and a beam spot's. */
+/** The damage number's face. */
 const DMG_TEXT = {
   textAnchor: 'middle',
   fontSize: 18,

@@ -1,44 +1,12 @@
 /**
- * One archer, drawn *inside* a seat `<g>`.
- *
- * This component renders the contents of a seat node and never the node itself. The seat
- * `<g>`'s transform is owned outright by the frame loop in `Arena.tsx` (local seat) or by
- * `useSeatInterpolation` (`net/predict.ts`, every remote seat). Two writers on one
- * transform is the bug that produces impossible motion — measured in this project as an
- * inline write being *silently discarded* while a WAAPI animation holds the property — so
- * the node stack below gives every animated property exactly one writer:
- *
- *   seat  <g>                 position          — the existing loops. NOT TOUCHED HERE.
- *     <ellipse shadow>        static            — React
- *     <ellipse ring x2>       static            — React (local seat only)
- *     <circle  charge arc x2> dash offset       — WAAPI, one run each per hold (local seat only)
- *     <g       body>          transform+opacity — WAAPI one-shots (recoil, fall, idle
- *                                                 breathe). Resting values are React
- *                                                 attributes, so a reload with no
- *                                                 animation running still looks right.
- *       <g     flip>          static per facing — React
- *         <svg rim halo>      viewBox (frame)   — React
- *         <svg body>          viewBox (frame)   — React
- *         <svg charge glow>   opacity           — WAAPI loop (local seat, tier 1), static
- *                                                 at tier 2 (React)
- *         <svg super glow>    static            — React (local seat, tier 2 only)
- *         <svg flash>         opacity           — WAAPI one-shot
- *       <use   hit splat>     opacity           — WAAPI one-shot
- *     <path    chevron>       static            — React (local seat only)
- *     <rect    hp bar>        React, only when damaged
- *
- * **The walk is driven by displacement, never by a clock.** A standing archer accumulates
- * zero and its legs freeze by construction rather than by a check, and a duplicate
- * notification — 68.4% of the `Players` stream during a fight carries no position change,
- * and the Magic Router delivers every one of them twice — diffs to nothing. See `advance`.
- *
- * The high-resolution ranger atlas supplies the shared body, walk and release frames. Each sprite is a nested `<svg viewBox={frame}>` around
- * one `<image>` of the whole atlas: the viewBox is the crop, so there is no `<defs>`, no
- * `clipPath`, and one decoded bitmap for all twenty seats.
+ * One archer on the existing predicted/interpolated seat. The seat node owns world
+ * position. Its children own the one-shot body reactions, facing and foot-planted
+ * posture respectively. Travel advances the stride; a confirmed shot, damage,
+ * death or session-signed ability interrupts it. Only the local draw previews input.
  */
 import { memo, useEffect, useRef, useState, type CSSProperties, type Ref } from 'react';
 
-import { MAP_TILE, decodeAim, type PlayerSlot, type ShotTier,
+import { MAP_TILE, RAID_EVENTS, decodeAim, shotAdvanced, type PlayerSlot, type ShotTier,
   ZONE_ARENA,
 } from '@heartrot/client';
 
@@ -52,6 +20,14 @@ import {
 import { ORD_LOCK } from './ordnance.gen';
 import { play } from './sfx';
 import { FACING_UNIT, HP_BAR_W, PAL, SELF_SNAP } from './sprites';
+import ranger from './ranger.webp';
+import rangerActions from './ranger-actions.webp';
+import './ranger-motion.css';
+
+// Fetch both sheets while the session opens so the first moving pose is already available.
+if (typeof Image !== 'undefined') {
+  for (const src of [ranger, rangerActions]) new Image().src = src;
+}
 
 // ---------------------------------------------------------------------------
 // The sprite contract with `tools/gen_knights.py`
@@ -133,17 +109,11 @@ const SNAP = SELF_SNAP;
 
 /** Everything the animation remembers about one seat between notifications. */
 interface Walk {
+  zone: number;
   x: number;
   y: number;
-  /** Manhattan units travelled. `floor(d / MAP_TILE) & 3` is the walk frame. */
+  /** Distance travelled since the last teleport. */
   d: number;
-  /**
-   * Did the *last* snapshot move this seat. `d` cannot answer that — it is a cumulative
-   * odometer whose only reset is a teleport, so `d !== 0` latches on the first accepted
-   * step and never clears, which is what left the idle breathe firing once per seat ever
-   * (`docs/review/render.md` finding 3: nineteen standing raiders as statues).
-   */
-  stepped: boolean;
   /** The chain's byte, verbatim. `dirOf` turns it into a sheet direction and a mirror. */
   facing: number;
   hp: number;
@@ -159,8 +129,8 @@ function initialWalk(slot: PlayerSlot): Walk {
   return {
     x: slot.x,
     y: slot.y,
+    zone: slot.zone,
     d: 0,
-    stepped: false,
     facing: slot.facing,
     hp: slot.hp,
     deaths: slot.deaths,
@@ -177,18 +147,10 @@ function initialWalk(slot: PlayerSlot): Walk {
  * identical duplicate advances nothing, with no bookkeeping to get wrong.
  */
 function advance(st: Walk, slot: PlayerSlot): void {
-  // Manhattan, not Euclidean: the stride only has to count tiles, and a sqrt per seat per
-  // notification buys nothing. The diagonal step is (11,11) — Manhattan 22 against 16 for
-  // a cardinal, so a diagonal walker cycles 1.375x fast for 15.6 units of real ground.
-  //
-  // ponytail: unscaled. Ceiling: diagonal legs run 37% quick. Upgrade path: divide the
-  // diagonal contribution by 1.414. This is the only fudge factor the art spec permits and
-  // it is deliberately not applied until someone says it reads wrong.
-  const step = Math.abs(slot.x - st.x) + Math.abs(slot.y - st.y);
-  st.d = step > SNAP ? 0 : st.d + step;
-  // A teleport is not a stride, so it is not locomotion either: an archer reconciled across
-  // a stall should stand and breathe, not finish a step it never took.
-  st.stepped = step > 0 && step <= SNAP;
+  const dx = slot.x - st.x;
+  const dy = slot.y - st.y;
+  const snapped = Math.abs(dx) + Math.abs(dy) > SNAP;
+  st.d = snapped ? 0 : st.d + Math.hypot(dx, dy);
   st.x = slot.x;
   st.y = slot.y;
   st.facing = slot.facing;
@@ -205,10 +167,9 @@ function advance(st: Walk, slot: PlayerSlot): void {
 
   // Works for remote seats, which "I sent a shoot transaction" cannot — and nineteen other
   // archers firing is most of what a raid looks like.
-  if (slot.lastShotTick > st.lastShotTick) {
-    st.lastShotTick = slot.lastShotTick;
-    st.shots++;
-  }
+  if (shotAdvanced(st, slot)) st.shots++;
+  st.zone = slot.zone;
+  st.lastShotTick = slot.lastShotTick;
 }
 
 /** The four-frame cycle: contact, pass, contact, pass. One frame per tile stepped. */
@@ -244,6 +205,8 @@ let chargeSink: ((tier: ShotTier | null) => void) | null = null;
 
 export interface KnightProps {
   slot: PlayerSlot;
+  /** Signed raid ability and sequence, so continuous cooldown writes skip this actor. */
+  eventStamp?: number;
   /** The seat this browser drives. Gets the chevron, the ground ring and the charge. */
   mine?: boolean;
   /** No breathe, no recoil, no glow pulse, no translation — fades survive as opacity only. */
@@ -255,13 +218,8 @@ export interface KnightProps {
 /**
  * How long a seat must go without an accepted step before it is standing again.
  *
- * `w.stepped` alone cannot answer that. {@link Knight} is memoised on the values it
- * draws, so the notification that WOULD clear the latch — same position, same hp, same
- * everything — produces no render at all, and the seat would hold its last walk frame
- * (and its cancelled breathe) for the rest of its life. That is `docs/review/render.md`
- * finding 3 (nineteen standing raiders as statues) reached by a second route, so the
- * answer moves off the render and onto a clock: five ER slots, against one accepted move
- * per slot while the player is actually walking.
+ * The memo comparator skips identical positions, so a stationary seat may receive
+ * no further render. Return to idle five ER slots after its last displacement.
  */
 const IDLE_MS = 250;
 /** How long the `loose` frame holds after a shot before the arm comes back. */
@@ -277,20 +235,37 @@ const SUPER_FLASH_MS = 180;
 
 /** The same foot pivot in every 256px frame keeps the sprite on the on-chain seat. */
 const TINTS = ['hue-rotate(185deg) brightness(1.24)', 'hue-rotate(20deg) brightness(1.14)', 'hue-rotate(110deg) brightness(1.2)'];
+type RangerPose = Pose | 'dodge' | 'brace' | 'recover';
+type Reaction = 'loose' | 'dodge' | 'brace' | 'recover';
+
+function rangerFrame(pose: RangerPose): readonly [string, number] {
+  switch (pose) {
+    case 'walk0': return [ranger, 1];
+    case 'walk2': return [rangerActions, 0];
+    case 'draw':
+    case 'recover': return [rangerActions, 1];
+    case 'brace':
+    case 'dodge': return [rangerActions, 2];
+    case 'charge0':
+    case 'charge1':
+    case 'loose': return [ranger, 2];
+    default: return [ranger, 0];
+  }
+}
+
 export function RaiderSprite({ dir = 's', pose = 'idle', skin, flash = false, opacity, ref }: {
-  dir?: Dir; pose?: Pose; skin: SkinId; flash?: boolean; opacity?: number; ref?: Ref<SVGSVGElement>;
+  dir?: Dir; pose?: RangerPose; skin: SkinId; flash?: boolean; opacity?: number; ref?: Ref<SVGSVGElement>;
 }) {
   const row = dir === 'n' || dir === 'ne' ? 0 : dir === 'e' ? 1 : 2;
-  const bow = pose === 'draw' || pose.startsWith('charge') || pose === 'loose';
-  const col = bow ? 2 : pose === 'walk1' || pose === 'walk3' ? 1 : 0;
-  return <svg ref={ref} x={-23} y={-24} width={46} height={46} viewBox={`${col * 256} ${row * 256} 256 256`}
-    opacity={opacity} overflow="hidden" transform={pose === 'fallen' ? 'rotate(-77 0 18)' : undefined}>
-    <image href="/dungeon/ranger.webp" width={768} height={768}
+  const [sheet, col] = rangerFrame(pose);
+  return <svg ref={ref} x={-26} y={-29} width={52} height={52} viewBox={`${col * 256} ${row * 256} 256 256`}
+    opacity={opacity} overflow="hidden">
+    <image href={sheet} width={768} height={768}
       style={{ imageRendering: 'auto', filter: flash ? 'brightness(0) invert(1)' : TINTS[skin] }} />
   </svg>;
 }
 
-function KnightBody({ slot, mine = false, reduced = false, targeted = false }: KnightProps) {
+function KnightBody({ slot, eventStamp = 0, mine = false, reduced = false, targeted = false }: KnightProps) {
   const state = useRef<Walk | null>(null);
   // Guards the fold against React re-rendering this component with the *same* snapshot —
   // StrictMode's double render, or a parent re-rendering for the bullet feed. The decoder
@@ -304,29 +279,17 @@ function KnightBody({ slot, mine = false, reduced = false, targeted = false }: K
   }
 
   const dead = slot.hp === 0;
-  // The *last* fold, never the odometer. This is a render-rate read of a per-notification
-  // fact, so it flips back to false on the first snapshot that carries no movement — which
-  // is the whole of finding 3.
-  const moving = w.stepped && !dead;
   const [standing, setStanding] = useState(true);
-  const [loose, setLoose] = useState(false);
-  // `controls.ts`'s hold edge, verbatim: null released, 0 drawing, 1 charged, 2 super.
+  const [reaction, setReaction] = useState<Reaction | null>(null);
   const [hold, setHold] = useState<ShotTier | null>(null);
-
-  const aim = loose && slot.lastShotTick !== 0 ? decodeAim(slot.classAim) : null;
+  const bowOut = reaction === 'loose' || reaction === 'recover';
+  const aim = bowOut && slot.lastShotTick !== 0 ? decodeAim(slot.classAim) : null;
   const { dir, flip } = dirOf(aim ? dirFromVector(aim[0], aim[1]) : w.facing);
   const skin = skinOf(slot.skinId);
-  const pose: Pose = dead
-    ? 'fallen'
-    : loose
-      ? 'loose'
-      : hold !== null && hold > 0
-        ? 'charge0'
-        : hold === 0
-          ? 'draw'
-          : standing
-            ? 'idle'
-            : walkPose(w.d);
+  let pose: RangerPose = standing || reduced ? 'idle' : walkPose(w.d);
+  if (hold !== null) pose = hold === 0 ? 'draw' : 'charge1';
+  if (reaction !== null) pose = reaction;
+  if (dead) pose = 'fallen';
   const flipT = flip ? 'scale(-1,1)' : undefined;
 
   const bodyRef = useRef<SVGGElement | null>(null);
@@ -335,103 +298,93 @@ function KnightBody({ slot, mine = false, reduced = false, targeted = false }: K
   const hitRef = useRef<SVGUseElement | null>(null);
   const arcRef = useRef<SVGCircleElement | null>(null);
   const superArcRef = useRef<SVGCircleElement | null>(null);
-  const breathe = useRef<Animation | null>(null);
-  const looseTimer = useRef(0);
-  // What has already been played, so the effect is a no-op on mount and on every
-  // re-render that carried no event.
-  const played = useRef({ shots: w.shots, hurts: w.hurts, falls: w.falls });
-
-  const facingUnit = FACING_UNIT[slot.facing] ?? FACING_UNIT[0]!;
-  // The bits the chain set on THIS loose. A super is bit 4 alone, never also bit 3
-  // (`shoot.rs`: "a super is not also charged"), so the order of the test matters.
+  const reactionTimer = useRef(0);
+  const actionAnim = useRef<Animation | null>(null);
+  const played = useRef({ shots: w.shots, hurts: w.hurts, falls: w.falls, eventStamp });
   const tier: ShotTier = slot.superShot ? 2 : slot.chargedShot ? 1 : 0;
 
   useEffect(() => {
     const body = bodyRef.current;
-    if (body === null) return;
+    if (!body) return;
     const p = played.current;
+    const event = p.eventStamp === eventStamp ? 'none' : RAID_EVENTS[eventStamp & 3];
+    const shot = p.shots !== w.shots;
+    const hurt = p.hurts !== w.hurts;
+    const fell = p.falls !== w.falls;
+    played.current = { shots: w.shots, hurts: w.hurts, falls: w.falls, eventStamp };
+    if (!shot && !hurt && !fell && event === 'none') return;
 
-    if (w.falls !== p.falls) {
-      play('fall');
-      // The corpse settles at React's `opacity: 0.55` for the rest of the raid; `fill:
-      // 'none'` (the default) means the animation hands the property straight back.
-      body.animate(
-        reduced
-          ? [{ opacity: 1 }, { opacity: 0.55 }]
-          : [
-              { transform: 'translate(0px,0px)', opacity: 1 },
-              { transform: 'translate(0px,4px)', opacity: 0.55 },
-            ],
-        { duration: reduced ? 150 : 200, easing: 'ease-in' },
-      );
-    } else if (w.shots !== p.shots && !dead) {
-      // The loose frame, then the arm comes back. The bits on the seat say which tier this
-      // loose was — the next move clears them, which is the arrow's lifetime. The local
-      // seat's loose is cued by `Shot.tsx` at launch, before this edge arrives.
-      if (!mine) play(tier === 2 ? 'looseSuper' : tier === 1 ? 'looseCharged' : 'loose');
-      setLoose(true);
-      clearTimeout(looseTimer.current);
-      looseTimer.current = window.setTimeout(() => setLoose(false), LOOSE_MS);
-      if (!reduced) {
-        // Against the aim, rounded so the sprite lands back on the pixel grid.
-        const kick = RECOIL_BY_TIER[tier];
-        const rx = Math.round(-facingUnit[0] * kick);
-        const ry = Math.round(-facingUnit[1] * kick);
-        body.animate([{ transform: `translate(${rx}px,${ry}px)` }, { transform: 'translate(0px,0px)' }], {
-          duration: 120,
-          easing: 'ease-out',
-        });
-      }
+    function moveBody(frames: Keyframe[], duration: number) {
+      actionAnim.current?.cancel();
+      if (!reduced) actionAnim.current = body!.animate(frames, { duration, easing: 'ease-out' });
+    }
+    function showPose(next: Reaction, ms: number) {
+      clearTimeout(reactionTimer.current);
+      setReaction(next);
+      reactionTimer.current = window.setTimeout(() => {
+        if (next === 'loose') showPose('recover', 100);
+        else setReaction(null);
+      }, ms);
     }
 
-    // A flat silhouette at full opacity, faded out, and the ordnance splat popped over it.
-    // Never a CSS `filter`: twenty `brightness()` nodes is twenty filter layers, and a flat
-    // fill is free to composite.
-    if (w.hurts !== p.hurts) {
+    if (hurt) {
       play('hurt');
-      flashRef.current?.animate([{ opacity: 0.9 }, { opacity: 0 }], { duration: 120 });
-      hitRef.current?.animate([{ opacity: 1 }, { opacity: 1, offset: 0.5 }, { opacity: 0 }], { duration: 220 });
+      flashRef.current?.animate([{ opacity: .82 }, { opacity: 0 }], { duration: 140 });
+      hitRef.current?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 210 });
     }
+    if (fell) {
+      play('fall');
+      const side = (slot.seat & 1) === 0 ? -1 : 1;
+      // The resting posture is already prone. Rotate it upright at the first
+      // frame, then land on the same floor position a reconnect will render.
+      moveBody([
+        { transform: `rotate(${74 * side}deg) translateY(-3px)`, opacity: 1 },
+        { transform: `rotate(${40 * side}deg) translateY(-5px)`, opacity: .88, offset: .48 },
+        { transform: 'rotate(0deg)', opacity: .55 },
+      ], 330);
+    } else if (!dead && event === 'dodge') {
+      showPose('dodge', 300);
+      const [x, y] = FACING_UNIT[slot.facing & 7]!;
+      moveBody([
+        { transform: `translate(${-4*x}px, ${-3*y}px) rotate(${-8*x}deg) scale(1.08,.78)` },
+        { transform: `translate(0,-3px) rotate(${24*x}deg) scale(1,.87)`, offset: .46 },
+        { transform: 'scale(1.05,.91)', offset: .76 },
+        { transform: 'none' },
+      ], 300);
+    } else if (!dead && (event === 'heartburst' || event === 'perfect')) {
+      showPose('brace', 310);
+      moveBody([
+        { transform: 'scale(1.1,.78)' }, { transform: 'translateY(-3px) scale(.97,1.03)', offset: .4 },
+        { transform: 'none' },
+      ], 310);
+    } else if (!dead && shot) {
+      if (!mine) play(tier === 2 ? 'looseSuper' : tier === 1 ? 'looseCharged' : 'loose');
+      showPose('loose', LOOSE_MS - 100);
+      const [ax, ay] = decodeAim(slot.classAim);
+      const kick = RECOIL_BY_TIER[tier];
+      moveBody([
+        { transform: `translate(${-ax * kick}px,${-ay * kick}px) rotate(${-ax * (5 + tier * 3)}deg)` },
+        { transform: `rotate(${ax * 2}deg)`, offset: .72 }, { transform: 'none' },
+      ], 165 + tier * 30);
+    } else if (!dead && hurt) {
+      showPose('brace', 160);
+      moveBody([{ transform: 'rotate(-8deg) scale(1.04,.9)' }, { transform: 'none' }], 160);
+    }
+  }, [w, w.shots, w.hurts, w.falls, eventStamp, dead, reduced, slot.seat, slot.facing, slot.classAim, tier, mine]);
 
-    played.current = { shots: w.shots, hurts: w.hurts, falls: w.falls };
-  }, [w, w.shots, w.hurts, w.falls, dead, reduced, facingUnit, tier, mine]);
+  useEffect(() => () => {
+    clearTimeout(reactionTimer.current);
+    actionAnim.current?.cancel();
+  }, []);
 
-  useEffect(() => () => clearTimeout(looseTimer.current), []);
-
-  // Standing is a clock, for {@link IDLE_MS}'s reason. `w.d` — the stride odometer, which
-  // rises on every accepted step and on nothing else — is a dependency so each step
-  // re-arms it; under memoisation the seat that stops walking gets no further render, so
-  // the timer left by its LAST step is what stands it up again.
+  // Refresh the idle timeout only on displacement. Damage/aim updates leave a
+  // running archer in stride even if that packet carries the previous position.
   useEffect(() => {
-    if (!moving) {
-      setStanding(true);
-      return;
-    }
+    if (dead || !w.d) { setStanding(true); return; }
     setStanding(false);
     const idle = window.setTimeout(() => setStanding(true), IDLE_MS);
     return () => clearTimeout(idle);
-  }, [moving, w.d]);
-
-  // Idle breathe. A timer is correct *here and only here*: breathing is not locomotion, so
-  // there is no displacement to derive it from. One infinite composited animation per
-  // standing seat, cancelled the moment the legs take over so the two never fight.
-  useEffect(() => {
-    const body = bodyRef.current;
-    if (body === null || reduced || dead || !standing) return;
-    breathe.current = body.animate(
-      [
-        { transform: 'translate(0px,0px)', offset: 0 },
-        { transform: 'translate(0px,0px)', offset: 0.499 },
-        { transform: 'translate(0px,-1px)', offset: 0.5 },
-        { transform: 'translate(0px,-1px)', offset: 1 },
-      ],
-      { duration: 1200, iterations: Infinity },
-    );
-    return () => {
-      breathe.current?.cancel();
-      breathe.current = null;
-    };
-  }, [reduced, dead, standing]);
+  }, [dead, w.d]);
 
   // The charge sink. Only the local seat listens. Each tier's cue is played here, on the
   // edge `controls.ts` reports at the instant a release would earn it — the same instant
@@ -560,12 +513,15 @@ function KnightBody({ slot, mine = false, reduced = false, targeted = false }: K
         />
       )}
 
-      <g ref={bodyRef} opacity={dead ? 0.55 : 1}>
+      <g ref={bodyRef} className="ranger-reaction" opacity={dead ? 0.55 : 1}>
         {/* One flip for the whole stack: every sprite in it shares the facing. */}
-        <g transform={flipT}>
+        <g transform={dead ? undefined : flipT}>
+          <g className="ranger-posture" data-pose={pose} data-facing={dir} data-motion={reduced ? 'reduced' : 'full'}
+            style={dead ? {transform: `rotate(${slot.seat & 1 ? -74 : 74}deg)`} : undefined}>
           <RaiderSprite dir={dir} pose={pose} skin={skin} />
           {drawn && <RaiderSprite ref={glowRef} dir={dir} pose="charge1" skin={skin} flash opacity={hold === 2 ? SUPER_GLOW_OPACITY : 0}/>}
           <RaiderSprite ref={flashRef} dir={dir} pose={pose} skin={skin} flash opacity={0} />
+          </g>
         </g>
         {/* The ordnance splat, `tools/gen_ordnance.py`'s 18 px `#ord-hit`, centred on the
             hit circle. A symbol with a viewBox needs its size on the `<use>`. */}
@@ -601,7 +557,7 @@ function KnightBody({ slot, mine = false, reduced = false, targeted = false }: K
           units below this chevron (legibility.md §5.4). */}
       {mine && (
         <path
-          d="M-8,-36 L8,-36 L0,-24 Z"
+          d="M-7,-43 L7,-43 L0,-34 Z"
           fill={PAL.selfRing}
           stroke={KEYLINE}
           strokeWidth={2}
@@ -613,8 +569,8 @@ function KnightBody({ slot, mine = false, reduced = false, targeted = false }: K
           occupies. One comparison removes most of them for most of the fight. */}
       {barShown && (
         <>
-          <rect x={-HP_BAR_W / 2} y={-26} width={HP_BAR_W} height={4} fill={PAL.hpBack} opacity={0.6} />
-          <rect x={-HP_BAR_W / 2} y={-26} width={HP_BAR_W * hp} height={4} fill={PAL.hpFill} />
+          <rect x={-HP_BAR_W / 2} y={-33} width={HP_BAR_W} height={4} fill={PAL.hpBack} opacity={0.6} />
+          <rect x={-HP_BAR_W / 2} y={-33} width={HP_BAR_W * hp} height={4} fill={PAL.hpFill} />
         </>
       )}
     </>
@@ -638,8 +594,8 @@ function KnightBody({ slot, mine = false, reduced = false, targeted = false }: K
  * is silent. In render order: position and facing (the walk, via `advance`), `hp`/`hpMax`
  * (the flash, the corpse, the bar), `deaths` (the fall), `lastShotTick`, `chargedShot`
  * and `superShot` (the recoil and the loose),
- * `skinId` (the sprite and its rim). The aim bits of `classAim` are not read here and change every
- * tick, so they are not compared.
+ * skin and zone (the sprite and health bar), and the signed ability event stamp.
+ * The shot tick changes with its aim, so a release already receives the matching aim byte.
  *
  * `advance` reads exactly this subset too, so a skipped snapshot is one that would have
  * folded nothing: the fold stays driven by `seen.current !== slot` and stays correct
@@ -655,9 +611,11 @@ function sameSeat(a: KnightProps, b: KnightProps): boolean {
     a.mine === b.mine &&
     a.reduced === b.reduced &&
     a.targeted === b.targeted &&
+    a.eventStamp === b.eventStamp &&
     p.x === n.x &&
     p.y === n.y &&
     p.facing === n.facing &&
+    p.zone === n.zone &&
     p.hp === n.hp &&
     p.hpMax === n.hpMax &&
     p.deaths === n.deaths &&
@@ -732,20 +690,15 @@ if (import.meta.env.DEV) {
   ok(walkPose(MAP_TILE) === 'walk1' && walkPose(3 * MAP_TILE) === 'walk3', 'the passes');
   ok(walkPose(4 * MAP_TILE) === 'walk0' && walkPose(22) === 'walk1', 'the cycle wraps and a diagonal counts');
 
-  ok(st.stepped, 'an accepted move reads as moving');
-
-  // The case `docs/review/render.md` finding 3 exists for. `d` is still 16 here; the seat
-  // must nevertheless read as standing, or the idle breathe is cancelled for the life of
-  // the seat. Getting this wrong the other way — a `stepped` that never becomes true —
-  // leaves twenty infinite animations running under the walk, which is worse.
   advance(st, slot({ x: 100 + MAP_TILE }));
-  ok(st.d === MAP_TILE && !st.stepped, 'a fold that moves nothing reads as standing');
+  ok(st.d === MAP_TILE, 'an unchanged position adds no stride');
+  advance(st, slot({ x: 100 + MAP_TILE + 11, y: 111 }));
+  ok(Math.abs(st.d - MAP_TILE - Math.hypot(11, 11)) < .001, 'diagonal strides follow ground distance');
 
   // A reconcile across a stall is a teleport of hundreds of units. Accumulating it would
   // spin the legs.
   advance(st, slot({ x: 900, y: 900 }));
   ok(st.d === 0, 'a teleport resets the stride instead of adding to it');
-  ok(!st.stepped, 'a teleport is not locomotion');
 
   // Facing is stored verbatim and every client draws the same seat the same way; the
   // western half of the compass is the eastern half mirrored, and N and S never mirror.
@@ -768,6 +721,13 @@ if (import.meta.env.DEV) {
   advance(st, slot({ x: 900, y: 900, facing: 2, lastShotTick: 12 }));
   advance(st, slot({ x: 900, y: 900, facing: 2, lastShotTick: 12 }));
   ok(st.shots === 1, 'a repeated last_shot_tick recoils once');
+  advance(st, slot({ lastShotTick: 200000 }));
+  advance(st, slot({ zone: ZONE_ARENA, lastShotTick: 0 }));
+  advance(st, slot({ zone: ZONE_ARENA, lastShotTick: 105 }));
+  ok(st.shots === 3, 'a gate resets the practice clock before the first raid release');
+  const practiced = initialWalk(slot({ lastShotTick: 200000 }));
+  advance(practiced, slot({ zone: ZONE_ARENA, lastShotTick: 105 }));
+  ok(practiced.shots === 1, 'a coalesced gate and arena shot still releases');
 
   // An out-of-range `skin_id` is reachable: the program stores the byte verbatim and only
   // the Worker range-checks it. It must degrade to skin 0, not throw inside twenty seats.
@@ -792,6 +752,9 @@ if (import.meta.env.DEV) {
   ok(sameSeat(base, props({})), 'a byte-identical seat is skipped');
   ok(!sameSeat(base, props({ x: 100 + MAP_TILE })), 'a step renders');
   ok(!sameSeat(base, props({ facing: 6 })), 'a turn renders');
+  ok(!sameSeat(base, { ...base, eventStamp: 5 }), 'a confirmed dodge interrupts the gait');
+  ok(rangerFrame('walk0')[0] !== rangerFrame('walk2')[0], 'the two contact poses use opposite planted feet');
+  ok(!sameSeat(base, props({ zone: 1 })), 'entering the arena updates the health bar');
   ok(!sameSeat(base, props({ hp: 60 })), 'a hit renders');
   ok(!sameSeat(base, props({ hp: 0, deaths: 1 })), 'a death renders');
   ok(!sameSeat(base, props({ lastShotTick: 12 })), 'a shot renders');

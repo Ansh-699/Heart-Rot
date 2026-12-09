@@ -5,10 +5,8 @@
  * reach and colour read off the paint by `tools/gen_rooms.py`), so a repaint moves the light
  * with it and no position or colour is typed here.
  *
- * Why it exists: the paintings are lit rooms drawn as posters, and a poster of a torch is
- * still a poster. The flames are painted INTO the bitmap and cannot be animated; what can be
- * animated is everything the flame throws — the pool of light it casts, the sparks that leave
- * it, the dust its heat moves. Each light guts on its own clock (a phase and a duration hashed
+ * Small forked flames sit in the painted bowls. Other light sources, such as the keep's
+ * vault, use the same ambient pools and drifting dust. Each light flickers on its own clock (a phase and a duration hashed
  * from its own x,y, never an index ramp, so eleven torches never breathe in step), sheds two
  * embers that rise, wander sideways and die out of phase with every other ember, and the air
  * carries motes that bob individually inside a slow room-wide drift.
@@ -24,16 +22,14 @@
  * `<g>`, never re-rendered, nothing per frame in JS and nothing on the notification path.
  * Every motion is a CSS keyframe on TRANSFORM and OPACITY only — no `filter`, no blend mode,
  * nothing that forces layout — phase-offset per node by custom properties written once at
- * build time. Per room that is 11 glows, 22 embers and 20 motes in 2 grouping `<g>`s — 53
- * animated nodes carrying 55 animations of this file's, beside the one room-wide mote drift
- * `styles.css` already ran. The keyframes live in `LIGHT_CSS` below rather than `styles.css`
+ * build time. The two main rooms also draw a flame above each illuminated brazier. The keyframes live in `LIGHT_CSS` below rather than `styles.css`
  * (the pattern `Boss.tsx` and `Hud.tsx` use) and override the older `.room-light circle` /
  * `.room-motes` rules there by specificity; the reduced-motion block at the end of
  * `LIGHT_CSS` cancels every one of them, and the rooms stay lit at rest. All three layers sit
  * UNDER the seats, the ordnance and the boss — verified as DOM order, ambience at index 63 to
  * 143 against the first actor at 183: light on the floor, never over the creature.
  *
- * Measured (the looksright bundle, 1920x1080, 20 seats, 24 bullets, 6x CPU throttle; the SAME
+ * Earlier measurements of the glow, ember and mote layers (the looksright bundle, 1920x1080, 20 seats, 24 bullets, 6x CPU throttle; the SAME
  * bundle with these layers `visibility: hidden` vs shown, twelve interleaved 140-frame blocks
  * inside ONE page so machine noise lands on both arms): the ambience costs 0.8 to 2.5 ms/frame
  * at 6x — 0.13 to 0.42 ms at 1x — over three paired runs, inside the 1 ms/frame it is
@@ -102,6 +98,18 @@ const LIGHT_CSS = `
   88%      { opacity: 1;    transform: scale(1.034); }
 }
 
+.hrl-flame {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: hrl-draft var(--flicker) steps(4, end) var(--del) infinite alternate;
+}
+@keyframes hrl-draft {
+  0% { transform: skewX(-11deg) scale(.83, 1.06); opacity: .78; }
+  42% { transform: skewX(6deg) scale(1.09, .74); opacity: .59; }
+  70% { transform: skewX(-3deg) scale(.82, 1.16); opacity: .86; }
+  100% { transform: skewX(9deg) scale(1, .9); opacity: .69; }
+}
+
 /* An ember: born in the flame, rises, drifts sideways, burns out. --dx / --ry are its
    own drift and rise, --a its peak alpha, all written once per node below. It shrinks as
    it climbs, which is what reads as "going out" without a second property to animate. */
@@ -148,7 +156,7 @@ const LIGHT_CSS = `
    reason). The glow and the motes stay exactly where the room drew them. */
 @media (prefers-reduced-motion: reduce) {
   .room-light circle.hrl-glow,
-  .hrl-air,
+  .hrl-air, .hrl-flame,
   .room-motes circle.hrl-mote { animation: none; }
   .room-motes circle.hrl-mote { opacity: 0.8; }
   .room-light circle.hrl-ember { display: none; }
@@ -160,11 +168,15 @@ const LIGHT_CSS = `
  * gradient ids distinct per room. Embers are drawn after the glows, so a spark sits over its
  * own pool of light — and the whole group still sits under the seats and the boss.
  */
-export function roomGlow(id: string, lights: readonly RoomLight[]): ReactElement {
+export function roomGlow(id: string, lights: readonly RoomLight[], braziers = false): ReactElement {
   return (
     <g className="room-light" aria-hidden="true">
       <style>{LIGHT_CSS}</style>
       <defs>
+        {braziers && <g id={`${id}-flame`}>
+          <path d="M-3 1 -4 -2 -3 -5 -2 -3 0 -6 1 -11 3 -8 2 -4 4 -6 4 -2 2 1Z" fill="currentColor"/>
+          <path d="M-1.6 .7 -2 -2 -1 -1.6 1 -5 .8 -2 2 -2.8 1.5 0Z" fill="#fff4cd"/>
+        </g>}
         {lights.map((l, i) => (
           <radialGradient key={i} id={`${id}-${i}`}>
             <stop offset="0" stopColor={l.color} stopOpacity={GLOW_ALPHA} />
@@ -193,6 +205,13 @@ export function roomGlow(id: string, lights: readonly RoomLight[]): ReactElement
             }
           />
         );
+      })}
+      {braziers && lights.map(l => {
+        const phase = hash(l.x, l.y);
+        return <g key={l.x + ':' + l.y} transform={`translate(${l.x} ${l.y + 2})`} color={l.color}>
+          <use className="hrl-flame" href={`#${id}-flame`} opacity=".75"
+            style={{ '--flicker': `${.49 + phase * .32}s`, '--del': `${-phase}s` } as CSSProperties}/>
+        </g>;
       })}
       {lights.flatMap((l, i) =>
         Array.from({ length: EMBERS }, (_, e) => {

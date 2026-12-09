@@ -7,13 +7,13 @@
 Inputs, hand-authored:
     assets/rooms/lobby.png, assets/rooms/arena.png   the reference paintings, verbatim
     assets/map/arena.json  `rooms`                   the shapes measured off them, in PIXELS
+    app/src/render/rooms/arena-detail.webp           the high-resolution repaint of the bossless arena
 
 Outputs, never hand-edited:
     assets/map/arena.json  `grid`                    the ASCII map `gen_map.py` compiles
-    app/src/render/rooms/{lobby,arena,gate0..2}.png  the copies Vite hashes under /assets/
-                                                     (served immutable, never base64): the
-                                                     lobby and its doorways true colour, the
-                                                     demon-less arena on a 256 palette (COLOURS)
+    app/src/render/rooms/{lobby,arena,gate0..2}.png  the lobby and gates served by Vite, and
+                                                     the demon-less arena reference used for
+                                                     the aligned high-resolution repaint
     app/src/render/rooms.gen.ts                      where each painting sits, in world units
     docs/art/rooms/overlay-{lobby,arena}.png         the grid over the paintings: the human check
 
@@ -27,9 +27,9 @@ measured off the paintings and nothing else. Edit `rooms`, re-run, then `gen_map
 THE TWO TRANSFORMS, derived from each painting's own size so a higher-resolution source
 with its `_px` fields re-measured is a drop-in:
 
-  arena  1 px = 1 unit (`ARENA_UNITS_PER_PX`). The arena painting is the boss's sprite
-         source: `gen_boss.py` cuts `boss_crop_px` out of it and `gen_hitboxes.py --scale 1`
-         raycasts it, with `BOSS_ANCHOR = -(w/2, h/2)` -- pixels ARE units there, so they
+  arena  1 px = 1 unit (`ARENA_UNITS_PER_PX`). The arena painting defines the boss rig's
+         world coordinates. `gen_boss.py` registers the new painting to `boss_crop_px`, and
+         `gen_hitboxes.py --scale 1` exports the corresponding hitboxes, with `BOSS_ANCHOR = -(w/2, h/2)` -- pixels ARE units there, so they
          are units here too, or the rig lifts off the paint it sits on. Anchored by the
          boss tile: the crop's centre (the creature's feet line, which is why gen_boss pads
          the crop's height) lands on `BOSS_SPAWN`, and the painting is centred in x. Its
@@ -37,12 +37,11 @@ with its `_px` fields re-measured is a drop-in:
          first row all follow from it, and the first pit row from the dais's crest, which
          is how one authored tile fixes every row.
 
-         The SERVED arena painting has the demon painted out (`bossless`). The rig
+         The arena reference for the repaint has the demon painted out (`bossless`). The rig
          (`Boss.tsx`) is the only demon on screen: a destroyed part is removed and the wall
          and dais show through the hole, which they cannot while the painting underneath
-         still carries the living limb. `assets/rooms/arena.png` itself stays verbatim --
-         it is what `gen_boss.py` cuts the rig out of, and cutting from the filled copy
-         would be a rig of cloned floor.
+         still carries the living limb. `assets/rooms/arena.png` supplies the
+         reference coordinates for the rig.
 
   lobby  fitted to the room's HEIGHT, `ROOM_H = LOBBY_HEAD + lobby band + LOBBY_FOOT`
          (the head and foot are read out of `viewport.ts`), top edge on `VIEW_LOBBY.y`,
@@ -123,7 +122,7 @@ ARENA_UNITS_PER_PX = 1
 # Coverage at which a tile is floor, and the sampling grid it is measured on.
 COVER = 0.5
 SUB = 8
-# Palette size of the overlay docs and of the served ARENA. The served lobby is true
+# Palette size of the overlay docs and of the bossless arena reference. The served lobby is true
 # colour: a 256-colour palette of it turns the EASY sign's green (130,203,53) brown
 # (96,71,59) -- the few hundred lit pixels that name a tier lose the median cut to a
 # million of cobbles, and weighting them into the palette still lands at (110,110,56).
@@ -677,7 +676,7 @@ def emit_ts(lay: dict, shapes: dict, void: dict[str, str], lobby_im: Image.Image
 //
 // `?no-inline` keeps every painting a hashed file under /assets/ (served immutable by
 // app/public/_headers) rather than a base64 string in the bundle, whatever its size.
-import arenaPng from './rooms/arena.png?no-inline';
+import arenaDetail from './rooms/arena-detail.webp?no-inline';
 {gate_imports}import lobbyPng from './rooms/lobby.png?no-inline';
 
 /** A painting placed in the world: `<image href={{src}} x={{x}} y={{y}} width={{w}} height={{h}}>`. */
@@ -727,13 +726,10 @@ export interface RoomLight {{
 export const LOBBY_IMG: ImgRect = {img("lobbyPng", lob)};
 
 /**
- * The fight arena ({arena_im.width}x{arena_im.height} px) at one unit per px -- the scale the boss crop and its
- * hitboxes are cut at -- with its bottom edge on the pit rim (`PIT_BOT + 1`) and centred
- * in x, so it overhangs the frame by {num(-arena.x)} units a side and leaves {num(arena.y - ((lay["pit_rows"][1] + 1) * lay["tile"] - lay["room_h"]))} units of void
- * above its top edge in `VIEW_ARENA`. The demon is painted out of this copy: the rig is
- * the only demon on screen, so a destroyed part leaves a hole the room shows through.
+ * The detailed arena repaint fills the {arena_im.width}×{arena_im.height} world-unit rect measured from the
+ * boss and collision reference. Its bottom edge sits on the pit rim (`PIT_BOT + 1`).
  */
-export const ARENA_IMG: ImgRect = {img("arenaPng", are)};
+export const ARENA_IMG: ImgRect = {img("arenaDetail", are)};
 
 /**
  * The three portcullises, by tier, cut out of the lobby painting (which has each throat
@@ -761,8 +757,8 @@ export const LOBBY_FLOOR: readonly WorldRect[] = {rows(shapes["floors"])};
 export const ARENA_PLATFORM: WorldEllipse = {obj(shapes["platform"])};
 
 /**
- * The boss crop, in world units: `gen_boss.py` cuts exactly this out of the arena painting,
- * so `BOSS_SPAWN + BOSS_ANCHOR === {{ x, y }}` here -- the rig sits on its own paint pixel-exact.
+ * World-space crop for the boss rig. Its registered painting and gameplay geometry
+ * share the same origin at `BOSS_SPAWN + BOSS_ANCHOR`.
  */
 export const BOSS_CROP: WorldRect = {obj(shapes["crop"])};
 
@@ -774,7 +770,7 @@ export const ARENA_LIGHTS: readonly RoomLight[] = {rows(shapes["arena_lights"])}
 
 // Warm the paintings at import, so the first mount of either room does not flash void.
 if (typeof Image !== 'undefined') {{
-  for (const src of [lobbyPng, arenaPng, {gate_names}]) new Image().src = src;
+  for (const src of [lobbyPng, arenaDetail, {gate_names}]) new Image().src = src;
 }}
 '''
 

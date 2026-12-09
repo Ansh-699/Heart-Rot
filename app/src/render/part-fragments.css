@@ -1,0 +1,52 @@
+.part-fragments {
+  --chip-dark: #634752;
+  --chip-light: #f4c691;
+  animation: part-fragments-life 600ms linear both;
+}
+.part-fragments.material-bronze {
+  --chip-dark: #6e493b;
+  --chip-light: #ffda82;
+}
+.part-fragments.material-thorn {
+  --chip-dark: #573347;
+  --chip-light: #e5919a;
+}
+.part-fragment {
+  animation: part-fragment-flight 510ms linear both;
+}
+.part-dust {
+  fill: #c2a493;
+  animation: part-dust-rise 195ms ease-out 380ms both;
+}
+.part-fracture {
+  fill: none;
+  stroke: var(--chip-light);
+  stroke-width: 2;
+  animation: part-fracture-flash 115ms steps(1, end) both;
+}
+@keyframes part-fragment-flight {
+  from { transform: translate(0, 0) rotate(0); }
+  32% { transform: translate(calc(var(--dx) * .35), var(--apex)) rotate(calc(var(--turn) * .38)); }
+  52% { transform: translate(calc(var(--dx) * .57), calc(var(--apex) + 4px)) rotate(calc(var(--turn) * .64)); }
+  78% { transform: translate(calc(var(--dx) * .86), var(--dy)) rotate(var(--turn)); }
+  88% { transform: translate(calc(var(--dx) * .94), calc(var(--dy) - 4px)) rotate(calc(var(--turn) + 14deg)); }
+  to { transform: translate(var(--dx), var(--dy)) rotate(calc(var(--turn) + 18deg)); }
+}
+@keyframes part-dust-rise {
+  from { opacity: 0; transform: scale(.3); }
+  22% { opacity: .75; }
+  to { opacity: 0; transform: translateY(-4px) scale(1.5, .8); }
+}
+@keyframes part-fracture-flash {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes part-fragments-life {
+  0%, 78% { opacity: 1; }
+  to { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .part-fragment, .part-dust { display: none; animation: none; }
+  .part-fracture { animation: none; }
+  .part-fragments { animation-duration: 220ms; }
+}

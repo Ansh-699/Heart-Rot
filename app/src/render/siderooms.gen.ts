@@ -9,6 +9,13 @@ import secretPng from './rooms/secret.png?no-inline';
 import keepPng from './rooms/keep.png?no-inline';
 import rangePng from './rooms/range.png?no-inline';
 import propsPng from './siderooms-props.png';
+
+// Warm the paintings at import, as rooms.gen.ts warms the hall's: the first crossing into a
+// room otherwise shows its veil and nothing else until the PNG lands, 0.3-1.5 s on the
+// owner's own route.
+if (typeof Image !== 'undefined') {
+  for (const src of [secretPng, keepPng, rangePng, propsPng]) new Image().src = src;
+}
 import type { ImgRect, RoomLight, WorldRect } from './rooms.gen';
 
 export type SideRoomName = 'secret' | 'keep' | 'range';

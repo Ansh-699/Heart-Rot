@@ -1,30 +1,10 @@
 /**
- * Room B — the fight arena: the painting `assets/rooms/arena.png`, whole, at one unit per px.
+ * The fight room uses the high-resolution repaint in ARENA_IMG. The generated
+ * world rectangle fits the original dais, stair, brazier and boss measurements.
+ * The pit floor stays visible behind the separately animated boss and each torn limb.
  *
- * ONE module-scope `ReactElement` with no props, mounted as the first child of `#camera`
- * in room A's place whenever the room on screen is the arena, framed on `VIEW_ARENA`.
- * The void, the painting and its light (`RoomLight.tsx`). The pit floor, the dais, the
- * stairs, the braziers and the backdrop are all in the paint; the demon is NOT — the served
- * copy has it painted out (`tools/gen_rooms.py`, `bossless`) inside the very silhouette
- * `gen_boss.py` cut the rig's atlas by. The only things drawn over the room are the boss
- * rig (`Boss.tsx`), the seats, the ordnance and the light beats.
- *
- * The painting's placement is `ARENA_IMG` in `rooms.gen.ts`: `tools/gen_rooms.py` centres
- * it in x and rests its bottom edge on the pit rim (`PIT_BOT + 1`), at the ONE scale the
- * boss crop and its hitboxes are cut at. That is the invariant this file exists to hold,
- * and the boot check at the bottom is its proof: `Boss.tsx` places the rig's atlas cells at
- * `BOSS_SPAWN + BOSS_ANCHOR`, and `gen_boss.py` cut those cells out of the source painting
- * at `BOSS_CROP` — so on a full shell the rig covers the painted-out hole edge to edge, and
- * a destroyed part is a hole the wall and the dais show through, which is what lets a limb
- * be torn off and gone while the room stays a flat image. Both terms of that equation are
- * generated; nothing here restates either.
- *
- * The performance contract `Scene.tsx` earned, unchanged: compared by identity, never
- * diffed again; nothing derived from chain state; `will-change: transform`;
- * `pointer-events: none`. **Do not add a prop to this file** — 11.2 ms/frame and 3/3
- * renderer crashes at 300 frames, measured.
- *
- * `imageRendering: 'auto'`, inline: the painting is not pixel art. See `WaitingRoom.tsx`.
+ * BOSS_ARENA is a single static element. The camera owns its transform and the
+ * sibling gallery extends the north wall above its cornice.
  */
 import type { ReactElement } from 'react';
 
@@ -44,30 +24,31 @@ import { ARENA_IMG, ARENA_LIGHTS, ARENA_PLATFORM, BOSS_CROP, VOID } from './room
 import { ARENA_UNITS } from './sprites';
 import { VIEW_ARENA } from './viewport';
 
-/**
- * Render as `{BOSS_ARENA}` as the FIRST child of `#camera` while the room on screen is
- * the arena. Do not wrap it, do not give it a key that changes, do not pass it anything.
- */
-/** Only the distant north wall changes by raid tier. The painted dais and boss crop
- * remain in the exact coordinates used by the program and the limb atlas. */
+/** The tier's gallery sits behind the stone cornice at the top of the arena.
+ * Its three views show the ossuary shelves, stained glass and iron throne. */
 export const RAID_BACKDROPS = [1, 2, 3].map(floor => (
-  <g key={floor} aria-hidden="true" pointerEvents="none">
+  <svg
+    key={floor}
+    aria-hidden="true"
+    pointerEvents="none"
+    x={ARENA_IMG.x}
+    y={VIEW_ARENA.y - 4}
+    width={ARENA_IMG.w}
+    height={ARENA_IMG.y - VIEW_ARENA.y + 4}
+    viewBox="0 118 1672 76"
+    overflow="hidden"
+    preserveAspectRatio="none"
+  >
     <defs>
-      <linearGradient id="raid-wall-fade" x2="0" y2="1">
-        <stop offset="0" stopColor="white" stopOpacity=".85"/>
-        <stop offset=".53" stopColor="white" stopOpacity=".84"/>
-        <stop offset="1" stopColor="black"/>
+      <linearGradient id="gallery-shadow" x2="0" y2="1">
+        <stop stopColor="#0b121c" stopOpacity=".44"/>
+        <stop offset=".52" stopColor="#0a1019" stopOpacity=".55"/>
+        <stop offset="1" stopColor="#080d14" stopOpacity=".96"/>
       </linearGradient>
-      <mask id="raid-wall-depth" maskUnits="userSpaceOnUse" x="-49" y="-52" width="1122" height="237">
-        <rect x="-49" y="-52" width="1122" height="237" fill="url(#raid-wall-fade)"/>
-      </mask>
     </defs>
-    <g mask="url(#raid-wall-depth)">
-      <svg x="-49" y="-52" width="1122" height="237" viewBox="0 0 1672 350" overflow="hidden" preserveAspectRatio="none">
-        <image href={`/dungeon/floor-${floor}.webp`} width="1672" height="941" style={{ imageRendering: 'auto' }}/>
-      </svg>
-    </g>
-  </g>
+    <image href={`/dungeon/floor-${floor}.webp`} width="1672" height="941" style={{ imageRendering: 'auto' }}/>
+    <rect x="0" y="118" width="1672" height="76" fill="url(#gallery-shadow)"/>
+  </svg>
 ));
 
 export const BOSS_ARENA: ReactElement = (
@@ -97,12 +78,11 @@ export const BOSS_ARENA: ReactElement = (
       y={ARENA_IMG.y}
       width={ARENA_IMG.w}
       height={ARENA_IMG.h}
-      // One unit per px by construction; `none` makes the browser honour the rect to the
-      // unit rather than re-fit inside it, which is what "the rig covers its hole" needs.
+      // The high-resolution plate shares the original reference’s world rectangle.
       preserveAspectRatio="none"
       style={{ imageRendering: 'auto' }}
     />
-    {roomGlow('arena-glow', ARENA_LIGHTS)}
+    {roomGlow('arena-glow', ARENA_LIGHTS, true)}
     {roomMotes(VIEW_ARENA, ARENA_LIGHTS)}
   </g>
 );
@@ -156,10 +136,7 @@ if (import.meta.env.DEV) {
     }
   }
 
-  // THE ONE THAT MATTERS. `Boss.tsx` draws the atlas at `BOSS_SPAWN + BOSS_ANCHOR`;
-  // `gen_boss.py` cut the atlas out of the painting at `BOSS_CROP`, and `gen_rooms.py`
-  // painted the demon out inside that same cut. Equal, or the rig sits beside its own
-  // hole and every limb wears a rim of cloned floor.
+  // The independently painted rig and the reference arena share one world origin.
   const rigX = BOSS_SPAWN[0] + BOSS_ANCHOR_X;
   const rigY = BOSS_SPAWN[1] + BOSS_ANCHOR_Y;
   ok(

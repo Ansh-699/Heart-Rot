@@ -591,12 +591,8 @@ impl Tier {
 /// only if it lives in a function that takes plain structs, and until this split the
 /// chain had never been executed anywhere, on chain or off (M4).
 ///
-/// `slot_now` is the ER slot the shot executes in, read by [`process`] from the same
-/// sysvar `player::move_clock` stamps `last_move_tick` from — for the two held tiers only.
-/// A [`Tier::Plain`] shot never reads it (its arm below has no clock in it) and
-/// [`process`] passes 0 rather than paying the syscall. Threaded in rather than read here
-/// for the same reason the accounts are: this function takes plain structs and a syscall
-/// is not one.
+/// Practice cooldowns and held shots use the ER slot of execution. Plain pit shots
+/// only consult the arena tick and can skip the clock syscall.
 fn fire(
     arena: &mut Arena,
     boss: &mut Boss,
@@ -846,6 +842,20 @@ fn practice(
     Ok(())
 }
 
+/// Practice continues in the hall and range during a fight. Only a plain pit shot
+/// can skip the ER slot used by practice cooldowns and charged holds.
+fn shot_slot(
+    zone: u8,
+    tier: Tier,
+    read_slot: impl FnOnce() -> Result<u32, ProgramError>,
+) -> Result<u32, ProgramError> {
+    if zone == ZONE_ARENA && tier == Tier::Plain {
+        Ok(0)
+    } else {
+        read_slot()
+    }
+}
+
 /// See `docs/architecture/05-wire-abi.md` for the block, and [`parse_shot`] for the parser.
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     let (seat, dx, dy, tier) = parse_shot(data)?;
@@ -854,10 +864,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
             return Err(HeartrotError::WrongPhase.into());
         }
 
-        let slot_now = match tier {
-            Tier::Plain if phase_takes_fire(arena.phase) => 0,
-            _ => Clock::get()?.slot as u32,
-        };
+        let slot_now = shot_slot(slot.zone, tier, || Ok(Clock::get()?.slot as u32))?;
 
         fire(arena, boss, slot, dx, dy, tier, slot_now)
     })
@@ -939,17 +946,6 @@ pub(super) fn with_seat(
     }
     run(arena, boss, slot, &arena_key)
 }
-
-
-    // The ER slot, from the sysvar `player::move_clock` stamps `last_move_tick` with — the
-    // only clock a hold can be measured on (see the module docs). Read only for a held
-    // tier, and after every guard: the syscall is the bulk of the feature's cost —
-    // measured in mollusk against the pre-charge handler on identical fixtures, a plain
-    // shot is +73..+93 CU and a charged one +202..+222, the 129 CU between them being this
-    // one call — and the plain shot is the hot path, a raider holding fire while walking.
-    // A practice shot reads it for every tier: the slot is both its rate limiter and the
-    // only thing that changes when it fires, so a plain tap cannot skip the syscall the
-    // way the fight's hot path does.
 
 
 #[cfg(test)]
@@ -2018,6 +2014,24 @@ mod tests {
         waiting.zone = ZONE_LOBBY;
         fire(&mut mustering, &mut boss, &mut waiting, s.aim.0, s.aim.1, Tier::Plain, at)
             .expect("the waiting area is not the pit");
+    }
+
+    #[test]
+    fn practice_during_a_fight_uses_the_er_slot_and_plain_pit_shots_skip_it() {
+        let s = survey();
+        let mut arena = arena_fighting();
+        let mut boss = standing_boss();
+        for zone in [ZONE_LOBBY, ZONE_RANGE] {
+            let mut slot = archer(&s);
+            slot.zone = zone;
+            let at = shot_slot(zone, Tier::Plain, || Ok(700_000)).unwrap();
+            fire(&mut arena, &mut boss, &mut slot, s.aim.0, s.aim.1, Tier::Plain, at).unwrap();
+            assert_eq!(slot.last_shot_tick, 700_000);
+        }
+        assert_eq!(shot_slot(ZONE_ARENA, Tier::Plain, || panic!("tap read the sysvar")), Ok(0));
+        for tier in [Tier::Charged, Tier::Super] {
+            assert_eq!(shot_slot(ZONE_ARENA, tier, || Ok(700_000)), Ok(700_000));
+        }
     }
 
     /// The stamp is an ER slot and the fight's limiter counts arena ticks. A raider who

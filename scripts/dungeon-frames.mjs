@@ -36,7 +36,7 @@ try {
   const { gpu } = await session.send('SystemInfo.getInfo');
   console.log(JSON.stringify({ chrome: browser.version(), mode: process.env.HEADED === '1' ? 'offscreen X11' : 'headless',
     renderer: gpu.auxAttributes.glRenderer, raster: gpu.featureStatus.rasterization }));
-  for (const [width, height, dpr] of [[1440, 900, 1], [2560, 1440, 1], [390, 844, 2]]) {
+  for (const [width, height, dpr] of [[1440, 900, 1], [2560, 1440, 1], [3840, 2160, 1], [390, 844, 2]]) {
     const sandbox = await startSandbox({ partHp: 2000 });
     let page, peer;
     try {

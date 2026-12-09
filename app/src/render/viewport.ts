@@ -224,17 +224,17 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v
  * Bottom-anchored: the box rests on the room's bottom edge and any surplus lands above,
  * where the gate tower and the boss's masonry are authored to leave the frame -- then
  * clamped so the keep is inside it, which on a wide stage is what places the crop.
- * Centred in x, so a wide stage's surplus is symmetric.
+ * The separate chambers use their entire painted rectangle, centred on both axes.
  */
-export function fitViewBox(room: Room, stageW: number, stageH: number): Fit {
-  const v = VIEWS[room];
-  const k = KEEP[room];
+export function fitViewBox(room: Room, stageW: number, stageH: number, chamber?: ViewRect): Fit {
+  const v = chamber ?? VIEWS[room];
+  const k = chamber ?? KEEP[room];
   const a = stageW / stageH;
   const h = Math.max(Math.min(v.h, v.w / a), k.h, k.w / a);
   const w = h * a;
   return {
     x: clamp(v.x + v.w / 2 - w / 2, k.x + k.w - w, k.x),
-    y: clamp(v.y + v.h - h, k.y + k.h - h, k.y),
+    y: chamber ? v.y + (v.h - h) / 2 : clamp(v.y + v.h - h, k.y + k.h - h, k.y),
     w,
     h,
     scale: stageW / w,
@@ -259,6 +259,7 @@ export function useViewport(
   room: Room,
   stage: RefObject<HTMLElement | null>,
   svg: RefObject<SVGSVGElement | null>,
+  chamber?: ViewRect,
 ): void {
   useEffect(() => {
     const box = stage.current;
@@ -286,7 +287,7 @@ export function useViewport(
       // Zero happens: a hidden stage, and the frame before first layout. A viewBox of NaN
       // blanks the scene and reports nothing.
       if (!(width >= 1) || !(height >= 1)) return;
-      const b = fitViewBox(room, width, height);
+      const b = fitViewBox(room, width, height, chamber);
       el.setAttribute('viewBox', `${b.x} ${b.y} ${b.w} ${b.h}`);
       el.style.setProperty('--vp-scale', String(b.scale));
       for (const node of el.querySelectorAll('.vp-void')) {
@@ -307,7 +308,7 @@ export function useViewport(
     });
     ro.observe(box);
     return () => ro.disconnect();
-  }, [room, stage, svg]);
+  }, [room, stage, svg, chamber]);
 }
 
 // ---------------------------------------------------------------------------

@@ -51,7 +51,7 @@ try {
   await button(page, 'Try again').click();
   await page.getByRole('meter', { name: 'your health' }).waitFor();
 
-  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, reducedMotion: 'reduce' });
   await joinGuest(phone, url, sandbox, 1);
   assert.notEqual(sandbox.sessions[0], sandbox.sessions[1]);
   await page.getByLabel('seat 1, in the lobby').waitFor({ state: 'attached' });
@@ -61,8 +61,25 @@ try {
   await enterWestGate(phone, sandbox, 1);
   await page.getByLabel('seat 1, in the pit').waitFor({ state: 'attached' });
 
-  await shot(phone, 1);
+  const shutterOffsets = client => client.locator('.hr-core-guard').evaluateAll(leaves =>
+    leaves.map(leaf => {
+      const transform = getComputedStyle(leaf).transform;
+      return transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).e;
+    }));
+  for (const client of [page, phone]) {
+    await client.locator('.hr-core-guard').last().waitFor({ state: 'attached' });
+    assert.deepEqual(await shutterOffsets(client), [0, 0]);
+  }
+
+  // The first shooter is the phone. Both browsers must see its acknowledged bow release.
+  // The phone keeps the informative poses while its ambient and body motion are reduced.
+  await Promise.all([
+    page.waitForFunction(() => document.querySelector('.ranger-posture[data-pose="loose"][data-motion="full"]') !== null),
+    phone.waitForFunction(() => document.querySelector('.ranger-posture[data-pose="loose"][data-motion="reduced"]') !== null),
+    shot(phone, 1),
+  ]);
   assert((await sandbox.slot(1)).damageDealt > 0);
+  assert.equal(await phone.locator('#boss-arena .hrl-flame').first().evaluate(el => getComputedStyle(el).animationName), 'none');
   await nextTick(phone);
   await button(phone, 'Dodge').tap();
   await waitFor(async () => (await sandbox.slot(1)).combatWord >>> 24, 'touch dodge');
@@ -99,6 +116,13 @@ try {
   await button(page, 'Choose Resonance').click();
   await waitFor(async () => ((await sandbox.slot(0)).combatWord >>> 18 & 3) === 3, 'second earned blessing');
 
+  assert.equal((await sandbox.bossState()).ventOpen, 1);
+  for (const client of [page, phone]) {
+    await waitFor(async () => {
+      const [left, right] = await shutterOffsets(client);
+      return left < 0 && right > 0;
+    }, 'open vent retracts both shutter leaves');
+  }
   for (let n = 0; n < 35 && (await sandbox.bossState()).coreHp > 0; n++) await shot(page, 0);
   assert.equal((await sandbox.bossState()).coreHp, 0, 'the compiled program records the core kill');
   for (const client of [page, phone]) {
@@ -123,7 +147,7 @@ try {
   await button(old, 'Play as guest').waitFor();
   assert.equal(new URL(old.url()).searchParams.get('mode'), 'raid');
   assert.deepEqual(sandbox.errors, []);
-  console.log('Passed two-client co-op combat, signed gate movement, bows, earned Heartburst and both blessing ranks, keyboard and touch dodge, shared boss victory, guest retry, legacy route and leaderboard states. Offline SVM seeded the fight and supplied its tick clock.');
+  console.log('Passed two-client co-op combat, signed gate movement, bows, earned Heartburst and both blessing ranks, keyboard and touch dodge, visible heart shutters on both clients, shared boss victory, guest retry, legacy route and leaderboard states. Offline SVM seeded the fight and supplied its tick clock.');
 } finally {
   await browser?.close();
   await sandbox.close();

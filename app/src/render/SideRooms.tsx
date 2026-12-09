@@ -23,7 +23,7 @@
  * on-chain shot, `shoot.rs`'s practice path — can stop on: {@link roomRay} cuts the tracer
  * where the room's own geometry says, as the boss raycast does in the pit.
  */
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 
 import {
   OUTCOME_ENRAGE,
@@ -44,6 +44,7 @@ import { useTreasury } from '../net/treasury';
 import { RaiderSprite } from './Knight';
 import { KNIGHT_SKINS, type SkinId } from './knights.gen';
 import { roomGlow } from './RoomLight';
+import rackAtlas from './fletchers-rack.webp';
 import { VOID, type WorldRect } from './rooms.gen';
 import { SIDE_ROOM_ART, type DoorKind, type SideRoomArt, type SideRoomName } from './siderooms.gen';
 import { ARENA_UNITS, PAL } from './sprites';
@@ -58,7 +59,7 @@ const MIRROR_SCALE = 1.6;
 const ROWS_PER_TABLET = 3;
 const LAMPORTS_PER_SOL = 1_000_000_000;
 
-const artOf = (room: SideRoomSpec): SideRoomArt => SIDE_ROOM_ART[room.name as SideRoomName];
+export const sideRoomArt = (room: SideRoomSpec): SideRoomArt => SIDE_ROOM_ART[room.name as SideRoomName];
 
 /** The glow every door answers in: the torch beside the first one. */
 export const DOOR_GLOW: string = SIDE_ROOM_ART.secret.lights[0]?.color ?? PAL.ventOpen;
@@ -93,7 +94,7 @@ export function doorAt(zone: number, x: number, y: number): DoorAt | null {
   if (zone === ZONE_LOBBY) {
     for (const room of SIDE_ROOMS) {
       if (inBlock(room.door, x, y)) {
-        const art = artOf(room);
+        const art = sideRoomArt(room);
         return { kind: art.doorLobby, rect: art.archLobby };
       }
     }
@@ -101,7 +102,7 @@ export function doorAt(zone: number, x: number, y: number): DoorAt | null {
   }
   const room = sideRoomOf(zone);
   if (room === null || !inBlock(room.exit, x, y)) return null;
-  const art = artOf(room);
+  const art = sideRoomArt(room);
   return { kind: art.doorRoom, rect: art.archRoom };
 }
 
@@ -160,20 +161,19 @@ function slab(r: WorldRect, x: number, y: number, ux: number, uy: number): [numb
 }
 
 /**
- * A shot from (`x`, `y`) along (`dx`, `dy`) by a seat in `zone`, whose ray the grid would
- * end at `end`: cut to the room's floor (its walls are the painting's, not the grid's) and,
- * in the range, to the first straw man it crosses. `null` outside every room. Client
+ * A side-room shot ends at the floor boundary or the first straw target along its path.
+ * The backdrop overlaps the lobby in world coordinates and has its own walls. Client
  * geometry over an on-chain shot — the same standing the boss raycast has in the pit.
  */
-export function roomRay(zone: number, x: number, y: number, dx: number, dy: number, end: Point): RoomRay | null {
+export function roomRay(zone: number, x: number, y: number, dx: number, dy: number): RoomRay | null {
   const room = sideRoomOf(zone);
   if (room === null) return null;
   const len = Math.hypot(dx, dy);
   if (len === 0) return null;
   const ux = dx / len;
   const uy = dy / len;
-  const art = artOf(room);
-  let t = Math.min(Math.hypot(end.x - x, end.y - y), Math.max(slab(art.floor, x, y, ux, uy)[1], 0));
+  const art = sideRoomArt(room);
+  let t = Math.max(slab(art.floor, x, y, ux, uy)[1], 0);
   let dummy: number | null = null;
   rangeTargets(art).forEach((r, i) => {
     const [enter, exit] = slab(r, x, y, ux, uy);
@@ -195,7 +195,7 @@ export function rangeAim(zone: number, x: number, y: number): readonly [number, 
   if (room === null) return null;
   let best: WorldRect | null = null;
   let bestD = Infinity;
-  for (const r of rangeTargets(artOf(room))) {
+  for (const r of rangeTargets(sideRoomArt(room))) {
     const d = (r.x + r.w / 2 - x) ** 2 + (r.y + r.h / 2 - y) ** 2;
     if (d < bestD) {
       bestD = d;
@@ -206,9 +206,9 @@ export function rangeAim(zone: number, x: number, y: number): readonly [number, 
 }
 
 /** The range's ear: `Shot.tsx` calls it when an arrow lands on straw man `i`. */
-let struck: ((i: number) => void) | null = null;
-export function dummyStruck(i: number): void {
-  struck?.(i);
+let struck: ((target: number, angle: number) => void) | null = null;
+export function dummyStruck(target: number, dx: number, dy: number): void {
+  struck?.(target, Math.atan2(dy, dx) * 180 / Math.PI);
 }
 
 /** `41,250` under five digits, `41.3k` above: the tablets are narrow. */
@@ -242,6 +242,20 @@ function Lines({ box, lines, top = LINE_TOP }: { box: WorldRect; lines: readonly
   );
 }
 
+const EQUIPMENT_FRAMES = {
+  bows: '4 102 436 258',
+  quivers: '476 66 388 322',
+  target: '888 0 182 444',
+} as const;
+
+/** Each frame occupies a wall fixture or the exact target box used by roomRay. */
+function RangeProp({ x, y, w, h, frame }: WorldRect & { frame: keyof typeof EQUIPMENT_FRAMES }) {
+  return <svg x={x} y={y} width={w} height={h} viewBox={EQUIPMENT_FRAMES[frame]}
+    overflow="hidden" aria-hidden="true" preserveAspectRatio={frame === 'target' ? 'none' : 'xMidYMax meet'}>
+    <image href={rackAtlas} width={1070} height={444} />
+  </svg>;
+}
+
 function Keep({ art, local }: { art: SideRoomArt; local: PlayerSlot | undefined }) {
   const { rows, total, failed } = useLeaderboard();
   const treasury = useTreasury();
@@ -253,6 +267,7 @@ function Keep({ art, local }: { art: SideRoomArt; local: PlayerSlot | undefined 
   const records = tablets[1];
   return (
     <>
+      {mirror && <RangeProp frame="bows" x={mirror.x - 22} y={art.floor.y - 41} w={62} h={36} />}
       {tablets.map((box, t) => {
         const slice = rows?.slice(t * ROWS_PER_TABLET, (t + 1) * ROWS_PER_TABLET) ?? [];
         const lines =
@@ -292,52 +307,49 @@ function Keep({ art, local }: { art: SideRoomArt; local: PlayerSlot | undefined 
   );
 }
 
-function Range({ art }: { art: SideRoomArt }) {
+const Range = memo(function Range({ art }: { art: SideRoomArt }) {
   const targets = rangeTargets(art);
-  const [tally, setTally] = useState<number[]>(() => targets.map(() => 0));
-  const nodes = useRef<(SVGGElement | null)[]>([]);
+  const [marks, setMarks] = useState(() => targets.map(() => ({ count: 0, angle: 0 })));
   useEffect(() => {
-    struck = (i) => {
-      const el = nodes.current[i];
-      if (el) {
-        // Restart the flinch on a straw man already flinching: drop the class, flush, add it.
-        el.classList.remove('is-hit');
-        void el.getBoundingClientRect();
-        el.classList.add('is-hit');
-      }
-      setTally((n) => n.map((v, k) => (k === i ? v + 1 : v)));
-    };
-    return () => {
-      struck = null;
-    };
+    struck = (target, angle) => setMarks(marks => marks.map((mark, i) =>
+      i === target ? { count: mark.count + 1, angle } : mark));
+    return () => { struck = null; };
   }, []);
   return (
     <>
-      {targets.map((r, i) => (
-        <g key={i}>
-          <g
-            ref={(el) => {
-              nodes.current[i] = el;
-            }}
-            className="range-dummy"
-          >
-            <use href="#range-dummy" x={r.x} y={r.y} width={r.w} height={r.h} />
+      <RangeProp frame="bows" x={art.archRoom.x - 146} y={art.floor.y - 68} w={91} h={48} />
+      <RangeProp frame="quivers" x={art.archRoom.x + art.archRoom.w + 50} y={art.floor.y - 60} w={70} h={58} />
+      {targets.map((r, i) => {
+        const { count, angle } = marks[i]!;
+        return (
+          <g key={i}>
+            <g key={count} className={count ? 'range-dummy is-hit' : 'range-dummy'}>
+              <RangeProp frame="target" {...r} />
+              {count > 0 && (
+                <g aria-hidden="true" transform={`translate(${r.x + r.w * .48} ${r.y + r.h * .37}) rotate(${angle})`}>
+                  <path d="M-19 -3h4l4 3-4 3h-4l4-3Z" fill="#e1ab78" stroke="#402a24" strokeWidth=".8" />
+                  <path d="M-16 0H0" stroke="#37241d" strokeWidth="2.6" />
+                  <path d="M-16 -.3H0" stroke="#d9ae70" strokeWidth="1.1" />
+                </g>
+              )}
+            </g>
+            {count > 0 && (
+              <text className="room-text is-you" x={r.x + r.w / 2} y={r.y - 4} textAnchor="middle"
+                stroke="#1d1821" strokeWidth={2} paintOrder="stroke">
+                {`×${count}`}
+              </text>
+            )}
           </g>
-          {(tally[i] ?? 0) > 0 && (
-            <text className="room-text is-you" x={r.x + r.w / 2} y={r.y - 4} textAnchor="middle">
-              {`\u00d7${tally[i]}`}
-            </text>
-          )}
-        </g>
-      ))}
+        );
+      })}
     </>
   );
-}
+});
 
 export function SideRoom({ zone, local }: { zone: number; local: PlayerSlot | undefined }) {
   const room = sideRoomOf(zone);
   if (room === null) return null;
-  const art = artOf(room);
+  const art = sideRoomArt(room);
   return (
     <g className="secret-room" role="img" aria-label={`A side room: the ${room.name}`} style={{ pointerEvents: 'none' }}>
       <rect x={-ARENA_UNITS} y={-ARENA_UNITS} width={3 * ARENA_UNITS} height={3 * ARENA_UNITS} fill={VOID.lobby} opacity={VEIL_OPACITY} />
@@ -361,7 +373,7 @@ if (import.meta.env.DEV) {
   // Each painting's floor and the chain's block are one fact: a seat in the zone is drawn
   // on the cobbles only while these four numbers agree, room by room.
   for (const room of SIDE_ROOMS) {
-    const f = artOf(room)?.floor;
+    const f = sideRoomArt(room)?.floor;
     if (f === undefined) fail(`no painting for ${room.name}; re-run tools/gen_side_rooms.py`);
     const b = room.floor;
     if (f.x !== b.minX || f.y !== b.minY || f.x + f.w - 1 !== b.maxX || f.y + f.h - 1 !== b.maxY) fail(`${room.name}'s painted floor is not its block`);
@@ -377,17 +389,17 @@ if (import.meta.env.DEV) {
   // room the ray is untouched.
   const range = SIDE_ROOMS.find((r) => r.name === 'range');
   if (range !== undefined) {
-    const art = artOf(range);
+    const art = sideRoomArt(range);
     const targets = rangeTargets(art);
     if (targets.length < 3) fail('the range has fewer than three straw men');
     const t0 = targets[0]!;
     const zone = ZONE_LOBBY + 2 + SIDE_ROOMS.indexOf(range);
     const from = { x: art.floor.x + 8, y: t0.y + t0.h / 2 };
-    const shot = roomRay(zone, from.x, from.y, 1, 0, { x: from.x + 2000, y: from.y });
+    const shot = roomRay(zone, from.x, from.y, 1, 0);
     if (shot === null || shot.dummy !== 0 || Math.abs(shot.end.x - t0.x) > 0.01) fail('a level arrow does not stop on the first straw man');
-    const wall = roomRay(zone, from.x, art.floor.y + 4, 1, 0, { x: from.x + 2000, y: art.floor.y + 4 });
+    const wall = roomRay(zone, from.x, art.floor.y + 4, 1, 0);
     if (wall === null || wall.dummy !== null || Math.abs(wall.end.x - (art.floor.x + art.floor.w)) > 0.01) fail('an arrow along the back wall does not stop at the east wall');
-    if (roomRay(ZONE_LOBBY, from.x, from.y, 1, 0, { x: 0, y: 0 }) !== null) fail('a lobby shot is cut by a room');
+    if (roomRay(ZONE_LOBBY, from.x, from.y, 1, 0) !== null) fail('a lobby shot is cut by a room');
     // The aim finds the nearest straw man on its own: from the firing line, level with the
     // first, it points east and slightly at him; from the lobby it points at nothing.
     const aim = rangeAim(zone, from.x, from.y);
