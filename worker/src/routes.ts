@@ -1317,16 +1317,13 @@ async function awaitHome(
   // later succeeded. Home means: owned by us and decodable, for both.
   const deadline = Date.now() + waitMs;
   for (;;) {
-    const [arena, players] = await Promise.all([
-      c.base.getAccountInfo(pdas.arena, { encoding: 'base64' }).send(),
-      c.base.getAccountInfo(pdas.players, { encoding: 'base64' }).send(),
-    ]);
-    const ours = (v: { owner: Address } | null): boolean => v !== null && v.owner === c.programId;
-    if (ours(arena.value) && ours(players.value)) {
+    const { value: [arena, players] } = await c.base
+      .getMultipleAccounts([pdas.arena, pdas.players], { encoding: 'base64' }).send();
+    if (arena?.owner === c.programId && players?.owner === c.programId) {
       try {
-        const state = decodeArena(bytesOf(arena.value!.data[0]));
-        decodePlayers(bytesOf(players.value!.data[0]));
-        return state;
+        const state = decodeArena(bytesOf(arena.data[0]));
+        decodePlayers(bytesOf(players.data[0]));
+        if (state.phase === PHASE_SETTLED) return state;
       } catch {
         // Ours but not yet in shape: the commit is still landing. Keep polling.
       }
@@ -1581,18 +1578,19 @@ export async function matchSettle(env: Env, body: unknown): Promise<Response> {
   const pdas = await matchPdas(c.programId, arenaId);
 
   const { state, erFqdn } = await readArena(c, pdas.arena);
-  if (!state) return json({ error: 'no_such_match' }, 404);
+  const pending = () => json({ committed: false, retryAfterMs: 2_000 }, 202);
+  if (!state) {
+    // The router and the base RPC can observe ownership transfer in different slots.
+    const baseArena = await c.base.getAccountInfo(pdas.arena, { encoding: 'base64' }).send();
+    return baseArena.value ? pending() : json({ error: 'no_such_match' }, 404);
+  }
 
-  // Membership, from the same layer the arena was read from — the three accounts are
-  // delegated and committed as one instruction, so they are never on opposite sides.
-  // Everyone who reaches this route legitimately got here by holding a seat; a caller
-  // who does not hold one is naming somebody else's match.
-  const rosterBytes = await accountData(
-    erFqdn === undefined ? c.base : createRpc(erFqdn),
-    pdas.players,
-  );
-  if (!rosterBytes) return json({ error: 'no_such_match' }, 404);
-  const seated = decodePlayers(rosterBytes).slots.some(
+  // A returning roster can briefly be an empty delegation husk. A retry reads its
+  // committed membership before either a settlement or a leaderboard write is allowed.
+  const rosterRpc = erFqdn === undefined ? c.base : createRpc(erFqdn);
+  const { value: roster } = await rosterRpc.getAccountInfo(pdas.players, { encoding: 'base64' }).send();
+  if (roster?.owner !== c.programId || !roster.data[0]) return pending();
+  const seated = decodePlayers(bytesOf(roster.data[0])).slots.some(
     (slot) => slot.occupied && slot.identity.every((byte, i) => byte === identity[i]),
   );
   if (!seated) return json({ error: 'not_in_match' }, 403);
@@ -1620,6 +1618,7 @@ export async function matchSettle(env: Env, body: unknown): Promise<Response> {
     return json({ committed: false, phase: 'rolling', retryAfterMs: ticksLeft * TICK_MS }, 202);
   }
 
+  let settleFailure: unknown;
   if (erFqdn === undefined) {
     // Already home. `settle` is the only instruction that both ends a fight and
     // undelegates, so anything that is back on the base layer and *not* `Settled` was
@@ -1629,7 +1628,7 @@ export async function matchSettle(env: Env, body: unknown): Promise<Response> {
     if (state.phase !== PHASE_SETTLED) {
       return json({ error: 'not_settleable', phase: state.phase }, 409);
     }
-  } else {
+  } else if (state.phase !== PHASE_SETTLED) {
     const er = createRpc(erFqdn);
 
     if (state.phase === PHASE_FIGHTING) {
@@ -1658,16 +1657,26 @@ export async function matchSettle(env: Env, body: unknown): Promise<Response> {
       crankTaskId: state.crankTaskId,
       ...pdas,
     });
-    await confirmSignature(er, await sendInstructions(er, c.treasury, [ix]), {
-      timeoutMs: ER_CONFIRM_MS,
-    });
+    try {
+      await confirmSignature(er, await sendInstructions(er, c.treasury, [ix]), {
+        timeoutMs: ER_CONFIRM_MS,
+      });
+    } catch (error) {
+      // A second tag 9 can encounter IllegalOwner or Immutable as the first returns
+      // the accounts. Its failed receipt cannot tell us whether the raid settled.
+      settleFailure = error;
+    }
   }
 
   const settled = await awaitHome(c, pdas);
-  // Unknown, not failed — 202, and the client polls. Re-entering this route is safe:
-  // `settle` on an already-settled arena commits again and `write_leaderboard` no-ops
-  // on a repeated `(arena_id, incarnation)`.
-  if (!settled) return json({ committed: false, retryAfterMs: 2_000 }, 202);
+  if (!settled) {
+    if (settleFailure) {
+      const latest = await readArena(c, pdas.arena);
+      if (latest.erFqdn && latest.state && latest.state.phase !== PHASE_SETTLED) throw settleFailure;
+    }
+    return pending();
+  }
+  if (settled.incarnation !== state.incarnation) return json({ error: 'wrong_incarnation' }, 409);
 
   // A match that never produced a result has no row to write, and as of the muster that
   // state is REACHABLE: `MUSTERING → SETTLED` is the dead-crank recovery edge, and a
