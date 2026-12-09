@@ -55,7 +55,7 @@ async function raid(id) {
   const a = header(ARENA, aBump), ao = ARENA.offsets;
   a[ao.phase] = PHASE_FIGHTING;
   a[ao.difficulty] = TIER_HARD;
-  a[ao.raid_combat_version] = 2;
+  a[ao.raid_combat_version] = 3;
   a[ao.raid_size] = 1;
   a.writeBigUInt64LE(id, ao.arena_id);
   a.writeBigInt64LE(-1n, ao.crank_task_id);
@@ -141,6 +141,11 @@ try {
   const interruptedTick = await run(interrupted.impact);
   const controlTick = await run(control.impact);
   for (const scenario of [interrupted, control]) assert.equal((await read(scenario.arena, decodeArena)).tick, 52);
+  assert.equal(hit.sawBreakTick, 51);
+  assert.equal((await read(interrupted.arena, decodeArena)).weaponContact, undefined);
+  const contact = (await read(control.arena, decodeArena)).weaponContact;
+  assert.deepEqual(contact, {tick: 52, kind: 1, hitMask: 1, dodgeMask: 0,
+    x: 376, y: 440, primary: 0, pulls: [0, 0, 0, 0, 0]});
   const survivor = (await read(interrupted.players, decodePlayers)).slots[0];
   const victim = (await read(control.players, decodePlayers)).slots[0];
   assert.equal(survivor.hp, 100); assert.equal(survivor.damageDealt, 40); assert.equal(victim.hp, 55);

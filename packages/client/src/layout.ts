@@ -685,6 +685,14 @@ export type ArenaAccount = {
   sawHp?: number;
   harpoonHp?: number;
   gearLane?: number;
+  weaponContact?: {
+    tick: number; kind: number; hitMask: number; dodgeMask: number;
+    x: number; y: number; primary: number; pulls: readonly number[];
+  };
+  sawBreakTick?: number;
+  harpoonBreakTick?: number;
+  jammedHarpoonAt?: number;
+  harpoonBaited?: boolean;
   arenaId: bigint;
   crankTaskId: bigint;
   /** The authoritative clock. Also the crank-liveness heartbeat. */
@@ -901,6 +909,12 @@ export function decodeArena(data: Uint8Array): ArenaAccount {
   const seats = v.getUint32(o.seat_occupied, true);
   // The last byte in each of the first five bullet slots carries encounter metadata.
   const gearByte = (index: number) => version >= 2 ? v.getUint8(o.bullets + index * BULLET.size + 7) : 0;
+  const packed = (index: number, bytes: number): number => {
+    let value = 0;
+    for (let i = 0; i < bytes; i++) value += gearByte(index + i) * 256 ** i;
+    return value;
+  };
+  const contactTick = version >= 3 ? packed(5, 4) : 0;
   const bullets: Bullet[] = [];
   for (let i = 0; i < MAX_BULLETS; i++) {
     const b = o.bullets + i * BULLET.size;
@@ -926,6 +940,15 @@ export function decodeArena(data: Uint8Array): ArenaAccount {
     sawHp: gearByte(0) | (gearByte(1) << 8),
     harpoonHp: gearByte(2) | (gearByte(3) << 8),
     gearLane: gearByte(4),
+    weaponContact: contactTick ? {
+      tick: contactTick, kind: gearByte(9), hitMask: packed(10, 3), dodgeMask: packed(13, 3),
+      x: packed(16, 2), y: packed(18, 2), primary: gearByte(38) - 1,
+      pulls: Array.from({ length: 5 }, (_, i) => gearByte(20 + i)),
+    } : undefined,
+    sawBreakTick: version >= 3 ? packed(25, 4) : 0,
+    harpoonBreakTick: version >= 3 ? packed(29, 4) : 0,
+    jammedHarpoonAt: version >= 3 ? packed(33, 4) : 0,
+    harpoonBaited: version >= 3 && gearByte(37) !== 0,
     arenaId: v.getBigUint64(o.arena_id, true),
     crankTaskId: v.getBigInt64(o.crank_task_id, true),
     tick: v.getUint32(o.tick, true),

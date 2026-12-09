@@ -7,7 +7,63 @@ use crate::{
     state::{Arena, ENRAGE_TICKS, TIER_HARD, TIER_MEDIUM},
 };
 
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
+pub const CONTACT_VERSION: u8 = 3;
+const EQUIPMENT_VERSION: u8 = 2;
+pub const PILLAR_Y: i32 = 448;
+pub const ROLL_TICKS: u32 = 8;
+pub const ROLL_THORN: usize = 3;
+// Projectile slot padding: 0..4 equipment, 5..24 latest strike, 25..38 break and counter state.
+// The 20 raiders' actual pull distances fit in five bytes (0..3 sixteen-unit steps each).
+pub const CONTACT_TICK: usize = 5;
+pub const CONTACT_KIND: usize = 9;
+pub const HIT_MASK: usize = 10;
+pub const DODGE_MASK: usize = 13;
+pub const END_X: usize = 16;
+pub const END_Y: usize = 18;
+pub const PULLS: usize = 20;
+pub const SAW_BREAK: usize = 25;
+pub const HARPOON_BREAK: usize = 29;
+pub const SKIP_ELAPSED: usize = 33;
+pub const BAITED: usize = 37;
+pub const PRIMARY: usize = 38;
+const _: () = assert!(PRIMARY < crate::state::MAX_BULLETS && crate::state::MAX_SEATS == 20);
+
+fn put_word(arena: &mut Arena, index: usize, n: u32) {
+    for (i, byte) in n.to_le_bytes().into_iter().enumerate() {
+        arena.bullets[index + i]._pad0 = byte;
+    }
+}
+pub fn word(arena: &Arena, index: usize) -> u32 {
+    u32::from_le_bytes(core::array::from_fn(|i| arena.bullets[index + i]._pad0))
+}
+pub fn begin_contact(arena: &mut Arena, weapon: usize, pillar: bool) {
+    // Clearing only the interleaved padding keeps all live projectiles intact.
+    for slot in &mut arena.bullets[HIT_MASK..SAW_BREAK] {
+        slot._pad0 = 0;
+    }
+    put_word(arena, CONTACT_TICK, arena.tick);
+    arena.bullets[CONTACT_KIND]._pad0 = 1 + weapon as u8 + if pillar { 2 } else { 0 };
+    arena.bullets[PRIMARY]._pad0 = 0;
+}
+pub fn contact(arena: &mut Arena, seat: usize, x: i16, y: i16, guarded: bool, steps: u8) {
+    let mask = if guarded { DODGE_MASK } else { HIT_MASK };
+    arena.bullets[mask + seat / 8]._pad0 |= 1 << (seat % 8);
+    arena.bullets[PULLS + seat / 4]._pad0 |= (steps & 3) << (2 * (seat % 4));
+    let first_y = u16::from_le_bytes([arena.bullets[END_Y]._pad0, arena.bullets[END_Y + 1]._pad0]);
+    if !guarded && (arena.bullets[PRIMARY]._pad0 == 0 || (y as u16) < first_y) {
+        arena.bullets[PRIMARY]._pad0 = seat as u8 + 1;
+        for (offset, coord) in [(END_X, x), (END_Y, y)] {
+            let [lo, hi] = coord.to_le_bytes();
+            arena.bullets[offset]._pad0 = lo;
+            arena.bullets[offset+1]._pad0 = hi;
+        }
+    }
+}
+pub fn pillar(lane: i32) -> bool { lane == 2 || lane == 5 }
+pub fn jam(arena: &mut Arena, elapsed: u32) {
+    put_word(arena, SKIP_ELAPSED, elapsed - IMPACT + PERIOD * 2);
+}
 pub const OPENING: u32 = 10;
 pub const FIRST_SPECIAL: u32 = 40;
 pub const PERIOD: u32 = 80;
@@ -30,7 +86,7 @@ pub const HITBOXES: [Rect; 2] = [
 ];
 
 pub fn equip(arena: &mut Arena) {
-    if arena.raid_combat_version < VERSION {
+    if arena.raid_combat_version < EQUIPMENT_VERSION {
         return;
     }
     let (saw, harpoon) = match arena.difficulty {
@@ -59,18 +115,21 @@ pub fn damage(arena: &mut Arena, gear: usize, amount: u16) -> u16 {
     let old = hp(arena, gear);
     let dealt = amount.min(old);
     set_hp(arena, gear, old - dealt);
+    if arena.raid_combat_version >= CONTACT_VERSION && old > 0 && dealt == old {
+        put_word(arena, if gear == SAW { SAW_BREAK } else { HARPOON_BREAK }, arena.tick);
+    }
     dealt
 }
 
 pub fn live_mask(arena: &Arena) -> u8 {
-    if arena.raid_combat_version < VERSION {
+    if arena.raid_combat_version < EQUIPMENT_VERSION {
         return 0;
     }
     (hp(arena, SAW) != 0) as u8 | (((hp(arena, HARPOON) != 0) as u8) << 1)
 }
 
 pub fn elapsed(arena: &Arena) -> Option<u32> {
-    (arena.raid_combat_version >= VERSION).then(|| {
+    (arena.raid_combat_version >= EQUIPMENT_VERSION).then(|| {
         arena
             .tick
             .saturating_sub(arena.enrage_at_tick.saturating_sub(ENRAGE_TICKS))
@@ -84,6 +143,10 @@ pub fn attack(arena: &Arena, elapsed: u32) -> Option<(usize, u32)> {
     } else {
         SAW
     };
+    let start = elapsed - since % PERIOD;
+    if arena.raid_combat_version >= CONTACT_VERSION && gear == HARPOON && word(arena, SKIP_ELAPSED) == start {
+        return None;
+    }
     (hp(arena, gear) > 0).then_some((gear, since % PERIOD))
 }
 

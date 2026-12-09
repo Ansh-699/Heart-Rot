@@ -92,6 +92,7 @@ import {
   OUTCOME_WIN,
   PART_HITBOXES,
   PHASE_FIGHTING,
+  TIER_HARD,
   PHASE_LOBBY,
   PHASE_MUSTERING,
   PHASE_SETTLING,
@@ -119,7 +120,8 @@ import {
 
 import { useSeatInterpolation, type PredictedSelf, type Predictor } from '../net/predict';
 import { BOSS_ARENA, RAID_BACKDROPS } from './BossArena';
-import { EncounterWarning, OPENING_SHOT_TICK, encounterElapsed } from './BossEncounter';
+import { Pillars, WeaponContact } from './WeaponContact';
+import { EncounterWarning, OPENING_SHOT_TICK, encounterElapsed, scheduledWeapon } from './BossEncounter';
 import { animateBossImpact, Boss, bossImpact } from './Boss';
 import { Knight, knightDrawOrder } from './Knight';
 import { FIRE_DEFS, FIRE_PILLAR, FIRE_RING } from './fire.gen';
@@ -1242,6 +1244,8 @@ export function Arena({
             </g>
           )}
 
+          {shown === 'arena' && arena.difficulty === TIER_HARD && (arena.raidCombatVersion ?? 0) >= 3 &&
+            <Pillars bait={arena.harpoonBaited && scheduledWeapon(arena)?.index === 1 ? arena.gearLane ?? -1 : -1}/>}
           {shown === 'arena' && <EncounterWarning key={bossGeneration} arena={arena} boss={boss} />}
 
           {/* Row 10. Over the boss because the hand that lands in the lane is drawn over it
@@ -1410,6 +1414,9 @@ export function Arena({
               passed: the held knight is a body parked at its last drawn position, but an
               arrow it looses is loosed in the pit at pit coordinates, and drawing that in
               room A is the bug this prop exists to close, not an exception to it. */}
+          {shown === 'arena' && arena.phase === PHASE_FIGHTING && (arena.raidCombatVersion ?? 0) >= 3 &&
+            <WeaponContact key={`${bossGeneration}-${rosterEpoch}`} arena={arena} boss={boss} players={players} localSeat={localSeat}
+              reduced={reduced} onShake={shake}/>}
           <Shot
             players={players}
             boss={boss}

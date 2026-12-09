@@ -151,3 +151,16 @@
   .hr-saw-chain { animation: hr-saw-chain 170ms linear infinite; }
   @keyframes hr-saw-chain { to { stroke-dashoffset: -18; } }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .hr-gear-travel { transition: transform 90ms linear; }
+  .hr-cutting-teeth { animation: hr-cut-teeth 78ms linear infinite; }
+  @keyframes hr-cut-teeth { to { stroke-dashoffset: -9; } }
+  .hr-contact-sparks { animation: hr-contact-pop 260ms ease-out both; }
+  @keyframes hr-contact-pop { from { transform: scale(.55); } 45% { transform: scale(1.25); } to { opacity: 0; } }
+  .hr-boss[data-weapon-motion] :is([data-part="mace"], [data-part="wolf_l"], [data-part="claws"], [data-part="beast_r"]) .hr-boss-pose { transition: transform 170ms ease-out; }
+  .hr-boss[data-weapon-motion="saw-brace"] :is([data-part="mace"], [data-part="wolf_l"]) .hr-boss-pose { transform: translate(-7px,-9px) rotate(11deg); }
+  .hr-boss[data-weapon-motion="saw-strike"] :is([data-part="mace"], [data-part="wolf_l"]) .hr-boss-pose { transform: translate(8px,13px) rotate(-17deg); }
+  .hr-boss[data-weapon-motion="hook-brace"] :is([data-part="claws"], [data-part="beast_r"]) .hr-boss-pose { transform: translate(5px,8px) rotate(-8deg); }
+  .hr-boss[data-weapon-motion="hook-strike"] :is([data-part="claws"], [data-part="beast_r"]) .hr-boss-pose { transform: translate(-8px,-11px) rotate(13deg); }
+}

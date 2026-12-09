@@ -572,11 +572,23 @@ fn step_gear(
             dx * dx + dy * dy
         }) {
             gear::lock_lane(arena, nearest.x);
+            if arena.raid_combat_version >= gear::CONTACT_VERSION {
+                let lane = gear::lane(arena);
+                arena.bullets[gear::BAITED]._pad0 = u8::from(weapon == gear::HARPOON
+                    && gear::pillar(lane) && nearest.y >= gear::PILLAR_Y
+                    && (nearest.x - (lane * SLAM_LANE_W + SLAM_LANE_W / 2)).abs() <= 24);
+            }
         }
         return;
     }
     if offset != gear::IMPACT { return; }
     let lane = gear::lane(arena);
+    let records = arena.raid_combat_version >= gear::CONTACT_VERSION;
+    let pillar = records && weapon == gear::HARPOON && arena.bullets[gear::BAITED]._pad0 != 0;
+    if records {
+        gear::begin_contact(arena, weapon, pillar);
+        if pillar { gear::jam(arena, elapsed); }
+    }
     let mut i = 0;
     while i < *live_n {
         let target = live[i];
@@ -585,15 +597,19 @@ fn step_gear(
         } else {
             target.x >= lane * SLAM_LANE_W && target.x < (lane + 1) * SLAM_LANE_W
         };
-        if hit {
-            if weapon == gear::HARPOON {
-                let slot = &mut players.slots[target.seat as usize];
-                if !super::raid::guard_hit(slot) {
-                    super::player::pull_north(slot);
-                    live[i].y = i32::from(slot.y);
-                }
+        if hit && (!pillar || target.y < gear::PILLAR_Y) {
+            let seat = target.seat as usize;
+            let slot = &mut players.slots[seat];
+            let guarded = super::raid::guard_hit(slot);
+            if weapon == gear::HARPOON && !guarded {
+                super::player::pull_north(slot);
+                live[i].y = i32::from(slot.y);
             }
-            if damage_seat(players, live, live_n, i, damage) { continue; }
+            if records {
+                let steps = ((target.y - i32::from(slot.y)) / i32::from(crate::map::TILE)) as u8;
+                gear::contact(arena, seat, target.x as i16, target.y as i16, guarded, steps);
+            }
+            if !guarded && damage_seat(players, live, live_n, i, damage) { continue; }
         }
         i += 1;
     }
@@ -810,6 +826,13 @@ fn step(arena: &mut Arena, boss: &mut Boss, players: &mut Players) {
     // sees a slam death exactly as it sees a bullet death.
     let elapsed = gear::elapsed(arena);
     if let Some(t) = elapsed {
+        if arena.raid_combat_version >= gear::CONTACT_VERSION {
+            let dropped = gear::word(arena, gear::SAW_BREAK);
+            if dropped != 0 && arena.tick.checked_sub(dropped) == Some(gear::ROLL_TICKS) {
+                boss.parts[gear::ROLL_THORN] = 0;
+                super::shoot::recompute_vent(boss, arena.raid_size, arena.difficulty);
+            }
+        }
         step_gear(arena, boss, players, &mut live, &mut live_n, t, per_slam);
     }
     // A normal slam needs its full telegraph after the opening shot.
@@ -1412,6 +1435,9 @@ mod tests {
             step_gear(&mut arena, &boss, &mut players, &mut live, &mut n, elapsed, 20);
         }
         assert_eq!(gear::lane(&arena), 4);
+        assert_eq!(arena.bullets[gear::HIT_MASK]._pad0, 1);
+        assert_eq!(arena.bullets[gear::DODGE_MASK]._pad0, 2);
+        assert_eq!(arena.bullets[gear::PULLS]._pad0, 3);
         assert_eq!((players.slots[0].hp, players.slots[0].y), (80, 472));
         assert_eq!((players.slots[1].hp, players.slots[1].y), (100, 520));
         assert_eq!((players.slots[2].hp, players.slots[2].y), (100, 520));
@@ -1425,6 +1451,48 @@ mod tests {
         }
         assert!(!crate::body::in_body(slot.x, slot.y));
         assert!(crate::body::in_body(slot.x, slot.y - map::TILE));
+    }
+
+    #[test]
+    fn pillar_stops_the_hook_and_jams_exactly_one_harpoon_cycle() {
+        let (mut arena, mut boss, mut players) = fight();
+        arena.raid_combat_version = gear::CONTACT_VERSION;
+        arena.difficulty = TIER_HARD;
+        gear::equip(&mut arena);
+        (boss.x, boss.y) = map::BOSS_SPAWN;
+        let x = 320;
+        seat_in_arena(&mut players, 0, x, 496);
+        let mut live = [Target { seat: 0, x: 0, y: 0 }; MAX_SEATS];
+        live[0] = Target { seat: 0, x: x.into(), y: 496 };
+        let mut n = 1;
+        let start = gear::FIRST_SPECIAL + gear::PERIOD;
+        step_gear(&mut arena, &boss, &mut players, &mut live, &mut n, start, 20);
+        arena.tick = start + gear::IMPACT;
+        step_gear(&mut arena, &boss, &mut players, &mut live, &mut n, start + gear::IMPACT, 20);
+        assert_eq!(players.slots[0].hp, 100);
+        assert_eq!(arena.bullets[gear::CONTACT_KIND]._pad0, 4);
+        assert_eq!(gear::attack(&arena, start + 2 * gear::PERIOD + gear::IMPACT), None);
+        assert_eq!(gear::attack(&arena, start + 4 * gear::PERIOD), Some((gear::HARPOON, 0)));
+    }
+
+    #[test]
+    fn detached_saw_reaches_one_cluster_after_eight_ticks_only_in_contact_raids() {
+        for version in [2, gear::CONTACT_VERSION] {
+            let (mut arena, mut boss, mut players) = fight();
+            arena.raid_combat_version = version;
+            arena.enrage_at_tick = crate::state::ENRAGE_TICKS;
+            arena.difficulty = crate::state::TIER_MEDIUM;
+            arena.raid_size = 1;
+            arena.tick = 10;
+            gear::equip(&mut arena);
+            seat_in_arena(&mut players, 0, 480, 520);
+            gear::damage(&mut arena, gear::SAW, u16::MAX);
+            for _ in 0..gear::ROLL_TICKS-1 { tick_once(&mut arena, &mut boss, &mut players); }
+            assert_eq!(boss.parts[gear::ROLL_THORN], 100);
+            tick_once(&mut arena, &mut boss, &mut players);
+            assert_eq!(boss.parts[gear::ROLL_THORN] == 0, version >= gear::CONTACT_VERSION);
+            assert_eq!(boss.parts.iter().filter(|&&hp| hp == 0).count(), usize::from(version >= gear::CONTACT_VERSION));
+        }
     }
 
     /// A bullet moving 42 units a tick past a 24-unit-wide player is the exact case a

@@ -85,7 +85,7 @@ import {
 
 import heartShutter from '../../../assets/sprites/heart-shutter.webp';
 import './boss-motion.css';
-import { BossEquipment, GateReveal, entranceTick } from './BossEncounter';
+import { BossEquipment, GateReveal, entranceTick, scheduledWeapon } from './BossEncounter';
 import { ASH_DY, ATLAS_H, ATLAS_SCALE, ATLAS_W, BOSS_ATLAS, BOSS_PARTS, EYES_PX, type BossPart } from './boss.gen';
 import { ORD_SHATTER, ORD_VENT } from './ordnance.gen';
 import { play, speak, VOICE_NAMES, type VoiceName } from './sfx';
@@ -786,6 +786,7 @@ export function Boss({ arena, boss, slamLane = null, aimingVolley = false, death
   const emerge = Math.max(0, Math.min(1, (pose - 4) / 18));
   const plant = pose >= 21 && pose < 29 ? Math.sin((pose - 21) * Math.PI / 8) : 0;
   const reach = Math.sin(Math.max(0, Math.min(1, (pose - 4) / 19)) * Math.PI);
+  const gear = (arena.raidCombatVersion ?? 0) >= 3 ? scheduledWeapon(arena) : null;
   const windingUp = slamLane === null ? undefined : slamJoint(slamLane);
 
   return (
@@ -794,6 +795,7 @@ export function Boss({ arena, boss, slamLane = null, aimingVolley = false, death
       data-fighting={fighting || undefined}
       data-slain={slain || undefined}
       data-slam={windingUp}
+      data-weapon-motion={gear ? `${gear.index === 0 ? 'saw' : 'hook'}-${gear.offset < 10 ? 'brace' : gear.offset <= 15 ? 'strike' : 'recover'}` : undefined}
       data-volley={aimingVolley || undefined}
       style={{ '--shell': shell } as React.CSSProperties}
       transform={`translate(${boss.x} ${boss.y})`}

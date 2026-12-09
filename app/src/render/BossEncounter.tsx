@@ -40,6 +40,7 @@ export function scheduledWeapon(arena: ArenaAccount) {
   const offset = since % SPECIAL_PERIOD;
   const cycle = Math.floor(since / SPECIAL_PERIOD);
   const index = arena.difficulty === TIER_HARD && cycle % 2 === 1 ? 1 : 0;
+  if (index === 1 && arena.jammedHarpoonAt === elapsed - offset) return null;
   const hp = index === 1 ? arena.harpoonHp : arena.sawHp;
   return hp && offset <= RECOVERY_END ? { index, offset, cycle } : null;
 }
@@ -106,6 +107,7 @@ function Weapon({
   offset,
   reduced,
   armed,
+  deployed,
 }: {
   index: number;
   hp: number;
@@ -113,13 +115,14 @@ function Weapon({
   offset?: number;
   reduced: boolean;
   armed: boolean;
+  deployed: boolean;
 }) {
   const oldHp = useRef(hp);
   const ring = useRef<SVGGElement>(null);
   useEffect(() => {
     if (hp < oldHp.current) {
       if (!hp) play('partBreak');
-      if (!reduced) ring.current?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200 });
+      if (!reduced) ring.current?.animate([{ opacity: 1, transform: 'scale(.65)' }, { opacity: .9, offset: .28 }, { opacity: 0, transform: 'scale(1.5)' }], { duration: 210 });
     }
     oldHp.current = hp;
   }, [hp, reduced]);
@@ -137,17 +140,17 @@ function Weapon({
   const tint = index === 0 ? '#ffbc69' : '#8de0ee';
   return (
     <g className="hr-weapon" data-gear={index === 0 ? 'saw' : 'harpoon'} data-frame={frame}>
-      <g transform={'rotate(' + kick + ' ' + cx + ' ' + cy + ')'}>
+      <g opacity={deployed ? .8 : 1} transform={'rotate(' + kick + ' ' + cx + ' ' + cy + ')'}>
         <svg
           x={cx - size * (index === 0 ? 0.36 : 0.7)}
           y={cy - size * (index === 0 ? 0.46 : 0.57)}
           width={size}
           height={size}
-          viewBox={frame * 320 + ' ' + index * 320 + ' 320 320'}
+          viewBox={(deployed ? 3 : frame) * 320 + ' ' + index * 320 + ' 320 320'}
           overflow="hidden"
         >
           <image href={gearSheet} width="1280" height="640" style={{ imageRendering: 'auto' }} />
-          {index === 0 && (frame === 1 || frame === 2) && (
+          {!deployed && index === 0 && (frame === 1 || frame === 2) && (
             <path
               className="hr-saw-chain"
               transform={'translate(' + frame * 320 + ')'}
@@ -161,6 +164,7 @@ function Weapon({
           )}
         </svg>
       </g>
+      {index === 1 && !hp && <path d={`M${cx} ${cy}q6 42 -17 47l-4 -7`} fill="none" stroke="#aaa396" strokeWidth="3" strokeDasharray="3 2" />}
       {armed && hp > 0 && (
         <g transform={'translate(' + cx + ' ' + cy + ')'}>
           <circle r="9" fill="none" stroke="#211b22" strokeWidth="3" />
@@ -184,8 +188,9 @@ function Weapon({
           )}
         </g>
       )}
-      <g ref={ring} opacity="0" stroke="#fff4c8" strokeWidth="2" fill="none">
+      <g ref={ring} style={{transformOrigin: `${cx}px ${cy}px`}} opacity="0" stroke="#fff4c8" strokeWidth="2" fill="none">
         <circle cx={cx} cy={cy} r="13" />
+        <path transform={`translate(${cx} ${cy})`} fill="#dba474" stroke="none" d="m-16 2 -7 3 2 3 6-3zm19-17 4-6 3 3-4 5zm12 20 6 2-2 3-5-2z" />
         <path transform={'translate(' + cx + ' ' + cy + ')'} d="M-17-10l-6-4m37 1 5-5m-2 26 5 3" />
       </g>
     </g>
@@ -204,6 +209,7 @@ export function BossEquipment({ arena, reduced }: { arena: ArenaAccount; reduced
     <>
       <Weapon
         index={0}
+        deployed={(arena.raidCombatVersion ?? 0) >= 3 && attack?.index === 0 && attack.offset >= 8}
         armed={armed}
         hp={arriving ? sawMax : (arena.sawHp ?? 0)}
         maxHp={sawMax}
@@ -213,6 +219,7 @@ export function BossEquipment({ arena, reduced }: { arena: ArenaAccount; reduced
       {arena.difficulty === TIER_HARD && (
         <Weapon
           index={1}
+          deployed={false}
           armed={armed}
           hp={arriving ? 360 : (arena.harpoonHp ?? 0)}
           maxHp={360}
@@ -236,7 +243,7 @@ export function EncounterWarning({ arena, boss }: { arena: ArenaAccount; boss: B
         : attack
           ? attack.offset < IMPACT
             ? attack.index === 0
-              ? 'sawRev'
+              ? (arena.sawHp ?? 480) < (arena.difficulty === TIER_HARD ? 240 : 160) ? 'sawRattle' : 'sawRev'
               : 'harpoonWind'
             : attack.index === 0
               ? 'sawLand'
@@ -293,7 +300,7 @@ export function EncounterWarning({ arena, boss }: { arena: ArenaAccount; boss: B
         {[0, 1, 2, 3, 4].map((i) => (
           <path key={i} d={'M' + (center - 13) + ' ' + (PIT_TOP + 30 + i * 84) + 'l13-9 13 9'} strokeWidth="2" />
         ))}
-        {landed && (
+        {landed && (arena.raidCombatVersion ?? 0) < 3 && (
           <path
             d={'M' + (boss.x + 57) + ' ' + (boss.y - 4) + 'L' + center + ' ' + (PIT_BOT - 10)}
             stroke="#c1b6aa"
@@ -301,7 +308,7 @@ export function EncounterWarning({ arena, boss }: { arena: ArenaAccount; boss: B
             strokeDasharray="5 2"
           />
         )}
-        {landed && (
+        {landed && (arena.raidCombatVersion ?? 0) < 3 && (
           <path d={'M' + center + ' ' + PIT_TOP + 'V' + (PIT_BOT - 10) + 'm-8-12 8 12 8-12'} strokeWidth="4" />
         )}
       </g>
@@ -324,7 +331,7 @@ export function EncounterWarning({ arena, boss }: { arena: ArenaAccount; boss: B
         strokeWidth="2"
       />
       <path d="M237 0A237 237 0 0 1 0 237" strokeDasharray="3 13" strokeWidth="4" />
-      <path d="M88 0H246" transform={'rotate(' + sweep + ')'} strokeWidth={landed ? 5 : 2} />
+      <path opacity={(arena.raidCombatVersion ?? 0) < 3 ? 1 : 0} d="M88 0H246" transform={'rotate(' + sweep + ')'} strokeWidth={landed ? 5 : 2} />
     </g>
   );
 }
