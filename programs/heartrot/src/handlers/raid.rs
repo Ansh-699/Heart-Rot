@@ -210,26 +210,34 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
     let &[seat, id, lo, hi] = data else {
         return Err(ProgramError::InvalidInstructionData);
     };
-    if id > 7 {
+    if id > 10 {
         return Err(ProgramError::InvalidInstructionData);
     }
     shoot::with_seat(
         program_id,
         accounts,
         seat,
-        |arena, boss, slot, arena_key| {
+        |arena, boss, roster, arena_key| {
             assert_pda_at_bump(
                 arena_key,
                 &[SEED_ARENA, &arena.arena_id.to_le_bytes()],
                 program_id,
                 arena.bump,
             )?;
+            let incarnation = u16::from_le_bytes([lo, hi]);
+            if id>=8 { return crate::forge::action(arena,roster,usize::from(seat),id,incarnation); }
+            let slot=&mut roster.slots[usize::from(seat)];
+            let origin=(slot.x,slot.y);
             let now = if id == 0 {
                 Clock::get()?.slot as u32
             } else {
                 0
             };
-            action(arena, boss, slot, id, u16::from_le_bytes([lo, hi]), now)
+            action(arena, boss, slot, id, incarnation, now)?;
+            if id==0 && crate::forge::relic(arena,usize::from(seat))==crate::forge::EMBER {
+                crate::forge::trail(arena,seat,slot,origin);
+            }
+            Ok(())
         },
     )
 }

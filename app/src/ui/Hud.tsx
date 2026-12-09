@@ -1,3 +1,5 @@
+import { Honors } from './Honors';
+import { trophyProfile, isWeekly, weeklyDamageBonus, weeklyForgeFirst } from '@heartrot/client';
 /**
  * The raid HUD — edge-anchored clusters over a full-screen scene.
  *
@@ -58,6 +60,7 @@ import {
   VENT_PCT_SOLO_BY_TIER,
   ZONE_ARENA,
   ZONE_OSSUARY,
+  ZONE_FORGE,
   ZONE_LOBBY,
   fightHp,
   isFurious,
@@ -66,6 +69,7 @@ import {
 } from '@heartrot/client';
 
 import { shotAllowed } from '../input/controls';
+import { ForgeActions } from './ForgeActions';
 import { RaidAbilities, type RaidControls } from './RaidAbilities';
 import { isMuted, play, setMuted, type SfxName } from '../render/sfx';
 import { SKIN_COLORS } from '../screens/CharacterSelect';
@@ -397,6 +401,7 @@ export function Hud({ abilities }: { abilities: RaidControls }) {
         <Top />
         <Corner />
         <RaidAbilities {...abilities} />
+        <ForgeActions {...abilities} />
       </div>
       <Fallen />
       <Verdict />
@@ -477,8 +482,15 @@ function useHideKey(): boolean {
 }
 
 function Corner() {
+  const profile = useSelect(s => {
+    const slot = mySeatSlot(s);
+    return slot?.zone === ZONE_LOBBY ? trophyProfile(slot.identity) : null;
+  });
+  const [honors,setHonors] = useState(false);
   return (
     <div className="hud-corner">
+      {profile && <button className="hud-icon" aria-label="Inspect the trophy wall" title="Trophy wall" onClick={()=>setHonors(true)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M7 3h10v5a5 5 0 0 1-10 0zM7 5H3v2a4 4 0 0 0 5 4m9-6h4v2a4 4 0 0 1-5 4m-4 2v6m-5 2h10"/></svg></button>}
+      {profile && honors && <Honors mine={profile} onClose={()=>setHonors(false)} />}
       <MarkerIcon />
       <MuteIcon />
       <FullscreenIcon />
@@ -630,7 +642,7 @@ function Card() {
     <div className={`hud-card${urgent ? ' hud-urgent' : ''}${dead ? ' is-down' : ''}`}>
       <div className="hud-card-head">
         <span className={`hud-state${furious ? ' is-enraged' : mustering ? ' is-muster' : ''}`}>
-          {floor ? 'FLOODED OSSUARY' : furious ? 'ENRAGED' : (PHASE_NAMES[phase] ?? `PHASE ${phase}`)}
+          {floor ? (slot.zone === ZONE_FORGE ? 'DROWNED FORGE' : 'FLOODED OSSUARY') : furious ? 'ENRAGED' : (PHASE_NAMES[phase] ?? `PHASE ${phase}`)}
         </span>
         {timer !== null && <span className="hud-timer">{timer}</span>}
       </div>
@@ -654,7 +666,7 @@ function Card() {
                 key={i}
                 className="hud-seat"
                 aria-current={i === seat ? 'true' : undefined}
-                aria-label={`seat ${i}${other.zone === ZONE_ARENA ? ', in the pit' : other.zone === ZONE_OSSUARY ? ', in the ossuary' : other.zone === ZONE_LOBBY ? ', in the lobby' : ', in a side room'}`}
+                aria-label={`seat ${i}${other.zone === ZONE_ARENA ? ', in the pit' : other.zone === ZONE_FORGE ? ', in the forge' : other.zone === ZONE_OSSUARY ? ', in the ossuary' : other.zone === ZONE_LOBBY ? ', in the lobby' : ', in a side room'}`}
                 style={{
                   background: SKIN_COLORS[other.skinId] ?? 'var(--dim)',
                   opacity: other.zone === slot.zone ? 1 : 0.45,
@@ -686,7 +698,15 @@ const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)
  */
 function Hint() {
   const floor = useSelect((s) => mySeatSlot(s)?.zone === ZONE_OSSUARY);
+  const inForge = useSelect((s) => mySeatSlot(s)?.zone === ZONE_FORGE);
+  const cleared = useSelect((s) => s.arena?.forge?.cleared);
   const locks = useSelect((s) => s.arena?.ossuaryLocks ?? 0);
+  const weeklyHint = useSelect(s => {
+    const a = s.arena;
+    return a && isWeekly(a.arenaId) && mySeatSlot(s)?.zone === ZONE_LOBBY
+      ? 'Weekly descent · East gate · ' + (weeklyForgeFirst(a) ? 'Forge first' : 'Ossuary first') + ' · Boss arrows +' + weeklyDamageBonus(a)
+      : null;
+  });
   const moved = useSelect((s) => (mySeatSlot(s)?.lastMoveSeq ?? 0) > 0);
   const inPit = useSelect((s) => mySeatSlot(s)?.zone === ZONE_ARENA);
   const mustering = useSelect((s) => s.arena?.phase === PHASE_MUSTERING);
@@ -701,6 +721,8 @@ function Hint() {
     const slot = mySeatSlot(s);
     return slot ? pushWay(slot.zone, slot.x, slot.y) : null;
   });
+  if (inForge) return <div className="hud-hint" role="status">{cleared ? 'Forge cleared · North gate open' : 'Interrupt the bell · Flank the shieldbearer'}</div>;
+  if (weeklyHint) return <div className="hud-hint">{weeklyHint}</div>;
   if (floor) return <div className="hud-hint" role="status">{locks === 3 ? 'Bridge down · Cross to the north arch' : <>Shoot the chain locks · <b>{locks === 0 ? 0 : 1}/2</b></>}</div>;
   if (inPit) {
     if (!mustering) return null;
@@ -1021,7 +1043,7 @@ function Fallen() {
   const active = useSelect((s) => s.arena?.phase === PHASE_FIGHTING || s.arena?.phase === PHASE_MUSTERING);
   const players = useSelect((s) => s.players);
   const seat = useSelect((s) => s.match?.seat ?? -1);
-  const down = slot !== null && slot.hp === 0 && (slot.zone === ZONE_ARENA || slot.zone === ZONE_OSSUARY) && active;
+  const down = slot !== null && slot.hp === 0 && (slot.zone === ZONE_ARENA || slot.zone === ZONE_OSSUARY || slot.zone === ZONE_FORGE) && active;
   // "Watch the raid" is local and lasts one death: a new seat, or hp back above zero,
   // starts over.
   const [watching, setWatching] = useState(false);

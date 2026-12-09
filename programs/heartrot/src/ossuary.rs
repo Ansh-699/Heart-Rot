@@ -59,10 +59,16 @@ pub fn tick(arena: &mut Arena, players: &mut Players) {
             slot.hp = slot.hp.saturating_sub(damage);
             if slot.hp == 0 {
                 slot.deaths = slot.deaths.saturating_add(1);
+                crate::weekly::mark_down(arena);
                 continue;
             }
         }
         alive += 1;
+    }
+    if arena.raid_combat_version >= crate::forge::VERSION {
+        crate::forge::enemies_tick(arena, players);
+        crate::forge::lantern_tick(arena, players);
+        alive = players.slots.iter().filter(|s| matches!(s.zone, ZONE_OSSUARY | crate::state::ZONE_FORGE) && s.hp>0).count() as u8;
     }
     arena.alive_count = alive;
     if alive == 0 {

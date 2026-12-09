@@ -175,6 +175,21 @@ function walk(
   return { x, y };
 }
 
+/** The two charged Glass Fletching branches, from their first contact point. */
+export function glassForks(x: number, y: number, dx: number, dy: number, boss: BossAccount, gearMask = 0) {
+  let surface: number | null | undefined;
+  const start = walk(x,y,dx,dy,boss.parts,boss.x,boss.y,gearMask,part => { surface=part; return false; });
+  if(surface===undefined) return [];
+  return [-1,1].map(side => {
+    const bx=4*dx-side*dy, by=4*dy+side*dx;
+    const m=Math.max(1,Math.abs(bx),Math.abs(by));
+    let hit: number | null | undefined;
+    const end=walk(start.x,start.y,Math.trunc(127*bx/m),Math.trunc(127*by/m),boss.parts,boss.x,boss.y,gearMask,
+      part => { if (part === surface) return true; hit=part; return false; });
+    return { start, end, hit };
+  });
+}
+
 /** `shoot.rs::raycast` — tiers 0 and 1: first hit wins, and that is where the arrow stops. */
 export function raycastShot(
   fromX: number,

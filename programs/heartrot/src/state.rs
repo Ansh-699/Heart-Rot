@@ -475,6 +475,7 @@ pub const ZONE_SECRET: u8 = 2;
 pub const ZONE_KEEP: u8 = 3;
 pub const ZONE_RANGE: u8 = 4;
 pub const ZONE_OSSUARY: u8 = 5;
+pub const ZONE_FORGE: u8 = 6;
 
 // One zone per side room, contiguous from `ZONE_SECRET`: `player::room_of` indexes the table
 // by `zone - ZONE_SECRET`, and a room without a zone (or a zone without a room) is a seat
@@ -1009,7 +1010,7 @@ impl Arena {
         // fight stopped getting harder tens of thousands of incarnations earlier. An error
         // here would name a failure mode no raid can reach.
         self.incarnation = self.incarnation.saturating_add(1);
-        self.raid_combat_version = crate::gear::VERSION;
+        self.raid_combat_version = crate::forge::VERSION;
         self.outcome = OUTCOME_UNDECIDED;
         self.tick = 0;
         self.enrage_at_tick = 0;

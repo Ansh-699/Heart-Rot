@@ -1,0 +1,20 @@
+.honor-wall { box-sizing:border-box; width:min(640px,94vw); max-height:86dvh; padding:clamp(14px,3vw,28px); color:#eadfca; background:#181615; border:1px solid #836541; box-shadow:0 12px 75px #000; pointer-events:auto; font:14px/1.5 system-ui,sans-serif; }
+.honor-wall::backdrop { background:rgb(5 4 5 / .8); }
+.honor-wall header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.honor-wall h2,.honor-wall h3 { margin:.5em 0; font-family:Georgia,serif; color:#f3ddaf; }
+.honor-wall a,.honor-wall button { color:#e9bc75; }
+.honor-wall button { cursor:pointer; border:1px solid #6f5944; background:#292321; padding:3px 9px; font:inherit; }
+.honor-wall button:disabled { opacity:.4; cursor:default; }
+.honor-wall time { padding:0 7px; }
+.honor-wall .honor-raider { border:0; text-decoration:underline; background:transparent; padding:3px 6px 3px 0; }
+.honor-medals,.honor-ranks { display:grid; gap:10px; grid-template-columns:repeat(3,minmax(0,1fr)); margin:10px 0 22px; }
+.honor-ranks { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.honor-ranks ol { padding-inline-start:20px; }
+.honor-medals article { display:grid; align-content:start; justify-items:center; padding:9px; text-align:center; border:1px solid #544434; background:#25201d; }
+.honor-medals a { overflow-wrap:anywhere; }
+.honor-icon { width:60px; height:60px; background-size:240px 120px; }
+.honor-icon-1 { background-position:0 -60px; }
+.honor-icon-2 { font:46px/60px Georgia,serif; color:#e76777; }
+.honor-medals article[data-earned=false] .honor-icon { filter:grayscale(1); opacity:.46; }
+.honor-wall small { color:#c1b5a3; }
+@media(max-width:450px){.honor-wall{font-size:12px}.honor-medals{gap:4px}.honor-medals article{padding:4px}.honor-ranks{grid-template-columns:1fr}}

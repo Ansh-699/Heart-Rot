@@ -8,6 +8,7 @@ import { startSandbox, waitFor } from './raid-sandbox.mjs';
 const {
   ARENA, MOVE_MS, SLOT_MS, PHASE_MUSTERING, ZONE_ARENA, ZONE_OSSUARY,
   claimSeat, confirmSignature, decodeArena, enterGate, gateAt, movePlayer, ossuaryAim,
+  forgeAim, forgeExit, glassForks, raycastShot, raidAction, ZONE_FORGE, PHASE_FIGHTING,
   ossuaryExit, refusalOf, sendInstructions, shoot,
 } = await import('@heartrot/client');
 
@@ -69,14 +70,63 @@ try {
   }
   await walkUntil(6, s => s.x <= 528);
   await walkUntil(0, s => ossuaryExit(s.x, s.y));
-  const exitSignature = await gate();
+  let exitSignature = await gate();
+  if ((await arenaState()).raidCombatVersion >= 4) {
+    assert.equal((await sandbox.slot(seat)).zone, ZONE_FORGE);
+    const relic = action => submit(session, raidAction({...addresses, incarnation:1, action}));
+    await assert.rejects(() => relic('glass'), error => refusalOf(error).name === 'WrongZone');
+    await walkUntil(6, s => s.x <= 192);
+    // From this flank the floor's south-facing shield cannot block the bow.
+    for (let shot=0; shot<15; shot++) {
+      const state=await arenaState();
+      if(state.forge.cleared) break;
+      const slot=await sandbox.slot(seat);
+      await waitFor(async () => await rpc('getSlot') > slot.lastShotTick + 80, 'weapon cooldown');
+      const [dx,dy]=forgeAim(slot.x,slot.y,state.forge);
+      await submit(session, shoot({...addresses, dx,dy}));
+    }
+    assert.equal((await arenaState()).forge.cleared,true, JSON.stringify((await arenaState()).forge.enemies));
+    await relic('glass');
+    assert.equal((await arenaState()).forge.relics[seat],1);
+    await assert.rejects(() => relic('ember'), error => refusalOf(error).name === 'WrongZone');
+    await walkUntil(2, s => s.x >= 496);
+    await walkUntil(0, s => s.y <= 496);
+    await relic('lantern');
+    assert.equal((await arenaState()).forge.channelSeat,seat);
+    await walkUntil(0, s => forgeExit(s.x,s.y));
+    exitSignature=await gate();
+  }
   const final = await arenaState();
   assert.equal((await sandbox.slot(seat)).zone, ZONE_ARENA);
   assert.equal(final.fightAtTick, final.tick + 30);
   assert.equal(final.phase, PHASE_MUSTERING);
   assert.equal(final.aliveCount, 1);
+  let glassShot, glassDamage;
+  if(final.raidCombatVersion>=4) {
+    // Offline Surfpool has no Hydra crank. Advance the phase only, keeping the
+    // real equipped relic, actors and signed gate coordinates from the traversal.
+    await edit(arena, bytes => {
+      bytes[o.phase]=PHASE_FIGHTING;
+      bytes.writeUInt32LE(final.fightAtTick+20,o.tick);
+      bytes.writeUInt32LE(0,o.fight_at_tick);
+    });
+    const boss=await sandbox.bossState();
+    const hero=await sandbox.slot(seat);
+    let aim;
+    for(let deg=0;deg<360 && !aim;deg++) {
+      const dx=Math.round(127*Math.cos(deg*Math.PI/180)),dy=Math.round(127*Math.sin(deg*Math.PI/180));
+      const contact=raycastShot(hero.x,hero.y,dx,dy,boss.parts,boss.x,boss.y);
+      if(contact.struck && !contact.core && glassForks(hero.x,hero.y,dx,dy,boss).some(ray=>typeof ray.hit==='number'))
+        aim={dx,dy};
+    }
+    assert(aim,'the real boss has a charged arrow angle with a second hittable part');
+    await waitFor(async() => await rpc('getSlot') - hero.lastMoveTick >= 100, 'charged hold');
+    glassShot=await submit(session, shoot({...addresses,...aim,tier:1}));
+    glassDamage=(await sandbox.slot(seat)).damageDealt-hero.damageDealt;
+    assert(glassDamage>=150,'charged knight hit plus at least one half-damage branch');
+  }
   console.log(JSON.stringify({ validator: 'offline Surfpool', sha256: sandbox.sha256, signedTransactions: transactions,
-    lobbyGateSignature, westLock: shots[0], eastLock: shots[1], exitSignature, revealTicks: final.fightAtTick - final.tick }));
+    lobbyGateSignature, westLock: shots[0], eastLock: shots[1], exitSignature, glassShot, glassDamage, revealTicks: final.fightAtTick - final.tick }));
 } finally {
   await sandbox.close();
 }

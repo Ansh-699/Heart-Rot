@@ -59,7 +59,7 @@ pub const HYDRA_TASK_ID: i64 = -1;
 
 /// The routed devnet ERs produce 10 ms slots. Hydra schedules in slots.
 const TICK_INTERVAL_SLOTS: u64 = crate::state::TICK_MS.div_ceil(crate::state::SLOT_MS) as u64;
-const TICK_ITERATIONS: u64 = (MUSTER_TICKS as u64 + ENRAGE_TICKS as u64) * 5 / 4;
+const TICK_ITERATIONS: u64 = (MUSTER_TICKS + ENRAGE_TICKS + crate::ossuary::FLOOR_TICKS + crate::forge::FLOOR_TICKS + crate::ossuary::REVEAL_TICKS + ROLL_TIMEOUT_TICKS) as u64;
 const _: () = assert!(TICK_ITERATIONS >= (crate::ossuary::FLOOR_TICKS + crate::ossuary::REVEAL_TICKS + ENRAGE_TICKS + ROLL_TIMEOUT_TICKS) as u64);
 const _: () = assert!(TICK_ITERATIONS >= (MUSTER_TICKS + ENRAGE_TICKS + ROLL_TIMEOUT_TICKS) as u64);
 const TICK_META_COUNT: usize = 4;
@@ -137,7 +137,7 @@ pub fn begin_muster(program_id: &Address, accounts: &mut [AccountView]) -> Progr
         state.try_set_phase(PHASE_MUSTERING)?;
         if state.raid_combat_version >= 2 {
             state.fight_at_tick = 0;
-            state.enrage_at_tick = state.tick.saturating_add(crate::ossuary::FLOOR_TICKS);
+            state.enrage_at_tick = state.tick.saturating_add(crate::ossuary::FLOOR_TICKS + if state.raid_combat_version >= crate::forge::VERSION { crate::forge::FLOOR_TICKS } else { 0 });
         } else {
             state.fight_at_tick = state.tick.saturating_add(MUSTER_TICKS);
         }
@@ -307,7 +307,7 @@ pub fn settle(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResu
 /// 2. `arena` — read; undelegated and owned by us again by now
 /// 3. `players` — read
 pub fn write_leaderboard(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
-    let [payer, leaderboard, arena, players, ..] = accounts else {
+    let [payer, leaderboard, arena, players, remaining @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
 
@@ -351,6 +351,16 @@ pub fn write_leaderboard(program_id: &Address, accounts: &mut [AccountView]) -> 
     // fought, so `PHASE_SETTLED` no longer implies a result. A row whose outcome is
     // `OUTCOME_UNDECIDED` says nothing and is indistinguishable from an unwritten row's
     // zero, so it must not reach the ring at all.
+    if arena_state.raid_combat_version >= 4 && arena_state.outcome == crate::state::OUTCOME_WIN {
+        let [receipt, system, ..] = remaining else { return Err(ProgramError::NotEnoughAccountKeys) };
+        let already_recorded = receipt.data_len() != 0;
+        let data = players.try_borrow()?;
+        crate::weekly::record(program_id, payer, receipt, system, arena_state, load::<Players>(&data)?)?;
+        if already_recorded { return Ok(()); }
+    }
+    // Weekly receipts have their own board. Their high-bit IDs must never advance
+    // the regular matchmaking cursor.
+    if crate::weekly::is_weekly(arena_state.arena_id) { return Ok(()); }
     if arena_state.outcome == OUTCOME_UNDECIDED {
         // ABANDONED, not unfinished: `PHASE_SETTLED` says the settlement happened, and an
         // undecided outcome on a settled arena means the fight was cut short — the last

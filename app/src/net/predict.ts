@@ -40,7 +40,9 @@ import {
   ZONE_ARENA,
   ZONE_LOBBY,
   ZONE_OSSUARY,
+  ZONE_FORGE,
   ossuaryStandable,
+  forgeStandable,
   isDaisTile,
   isWall,
   mayMoveTo,
@@ -120,6 +122,7 @@ function stepFrom(x: number, y: number, dir: number, zone: number, broken: numbe
   if (step === undefined) throw new RangeError(`predict: dir ${dir} is not 0..7`);
   const nx = clamp(x + step[0], 0, MAP_MAX_XY);
   const ny = clamp(y + step[1], 0, MAP_MAX_XY);
+  if (zone === ZONE_FORGE) return forgeStandable(nx, ny) ? { x: nx, y: ny } : null;
   if (zone === ZONE_OSSUARY) return ossuaryStandable(nx, ny, broken) ? { x: nx, y: ny } : null;
   if (isWall(nx, ny) || !mayMoveTo(zone, y, ny) || !mayStandStep(zone, x, y, nx, ny)) return null;
   return { x: nx, y: ny };

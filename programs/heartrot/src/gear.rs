@@ -185,7 +185,7 @@ mod tests {
         assert!(arena.accept_roll(&[1; 32], arena.incarnation));
         arena.try_set_phase(crate::state::PHASE_SETTLED).unwrap();
         arena.begin_next_incarnation().unwrap();
-        assert_eq!(arena.raid_combat_version, VERSION);
+        assert_eq!(arena.raid_combat_version, crate::forge::VERSION);
         arena.difficulty = TIER_HARD;
         arena.phase = crate::state::PHASE_MUSTERING;
         arena.fight_at_tick = 1;

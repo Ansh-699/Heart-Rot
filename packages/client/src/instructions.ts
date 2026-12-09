@@ -330,6 +330,7 @@ export async function delegate(p: {
  * base-layer fee payer, hence the writable signer.
  */
 export function writeLeaderboard(p: {
+  victory?: Address;
   programId: Address;
   payer: Address;
   leaderboard: Address;
@@ -344,6 +345,7 @@ export function writeLeaderboard(p: {
       { address: p.leaderboard, role: AccountRole.WRITABLE }, // 1 leaderboard
       { address: p.arena, role: AccountRole.READONLY }, // 2 arena
       { address: p.players, role: AccountRole.READONLY }, // 3 players
+      ...(p.victory ? [{ address: p.victory, role: AccountRole.WRITABLE }, { address: SYSTEM_PROGRAM_ID, role: AccountRole.READONLY }] : []),
     ],
     data,
   };
@@ -745,8 +747,8 @@ export function raidAction(p: {
   const { data, view } = alloc(IX_RAID_ACTION, 4);
   data[1] = seatIndex(p.seat);
   const claimed = p.claimedBlessings ?? 0;
-  if (action >= 2) req(claimed === 0 || claimed === 1, 'both blessing ranks already claimed');
-  data[2] = action >= 2 && claimed === 1 ? action + 3 : action;
+  if (action >= 2 && action <= 4) req(claimed === 0 || claimed === 1, 'both blessing ranks already claimed');
+  data[2] = action > 4 || (action >= 2 && claimed === 1) ? action + 3 : action;
   view.setUint16(3, u16(p.incarnation, 'incarnation'), true);
   return {
     programAddress: p.programId,
@@ -960,11 +962,11 @@ export function instructionsSelfCheck(): void {
 
   for (const [id, action] of RAID_ACTIONS.entries()) {
     const ix = raidAction({ ...common, seat: 19, incarnation: 0x215, action });
-    ok([...ix.data].join(',') === [18, 19, id, 0x15, 2].join(','), 'raid action carries its incarnation');
+    ok([...ix.data].join(',') === [18, 19, id > 4 ? id + 3 : id, 0x15, 2].join(','), 'raid action carries its incarnation');
     ok(ix.accounts.map((a) => a.role).join(',') === [AccountRole.WRITABLE, AccountRole.WRITABLE,
       AccountRole.WRITABLE, AccountRole.READONLY_SIGNER].join(','), 'raid actions require the seat signer');
   }
-  for (const [id, action] of RAID_ACTIONS.slice(2).entries()) {
+  for (const [id, action] of RAID_ACTIONS.slice(2,5).entries()) {
     const ix = raidAction({ ...common, seat: 0, incarnation: 1, action, claimedBlessings: 1 });
     ok(ix.data[2] === 5 + id, 'a retry carries the same blessing rank');
   }

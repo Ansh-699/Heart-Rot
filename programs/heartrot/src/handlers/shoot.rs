@@ -433,7 +433,7 @@ fn walk_ray(
     dy: i8,
     boss: &Boss,
     gear_mask: u8,
-    mut hit: impl FnMut(Hit) -> bool,
+    mut hit: impl FnMut(Hit, i16, i16) -> bool,
 ) {
     let Some((ux, uy)) = unit_q12(dx, dy) else {
         return;
@@ -459,7 +459,7 @@ fn walk_ray(
         if gear_mask != 0 {
             for (gear, rect) in crate::gear::HITBOXES.iter().enumerate() {
                 if gear_mask & (1 << gear) != 0 && rect.contains(local_x, local_y)
-                    && !hit(Hit::Part(N_PARTS + gear)) {
+                    && !hit(Hit::Part(N_PARTS + gear), x as i16, y as i16) {
                     return;
                 }
             }
@@ -470,13 +470,13 @@ fn walk_ray(
         }
 
         for (index, rect) in PART_HITBOXES.iter().enumerate() {
-            if boss.parts[index] != 0 && rect.contains(local_x, local_y) && !hit(Hit::Part(index)) {
+            if boss.parts[index] != 0 && rect.contains(local_x, local_y) && !hit(Hit::Part(index), x as i16, y as i16) {
                 return;
             }
         }
 
         let (core_dx, core_dy) = (local_x - CORE_X, local_y - CORE_Y);
-        if core_dx * core_dx + core_dy * core_dy <= CORE_RADIUS_SQ && !hit(Hit::Core) {
+        if core_dx * core_dx + core_dy * core_dy <= CORE_RADIUS_SQ && !hit(Hit::Core, x as i16, y as i16) {
             return;
         }
     }
@@ -486,11 +486,29 @@ fn walk_ray(
 /// or the empty air behind the creature.
 fn raycast(from_x: i16, from_y: i16, dx: i8, dy: i8, boss: &Boss, gear_mask: u8) -> Option<Hit> {
     let mut first = None;
-    walk_ray(from_x, from_y, dx, dy, boss, gear_mask, |hit| {
+    walk_ray(from_x, from_y, dx, dy, boss, gear_mask, |hit, _, _| {
         first = Some(hit);
         false
     });
     first
+}
+
+/// Two half-strength arrows leave the contact point at opposite angles. Each
+/// ignores only its parent surface and stops at its own first distinct target.
+fn glass_forks(x: i16, y: i16, dx: i8, dy: i8, boss: &Boss, mask: u8) -> [Option<Hit>; 2] {
+    let mut impact = None;
+    walk_ray(x,y,dx,dy,boss,mask,|hit,x,y| {impact=Some((hit,x,y));false});
+    let Some((surface,x,y))=impact else {return [None;2]};
+    [-1,1].map(|side: i32| {
+        let bx=4*i32::from(dx)-side*i32::from(dy);
+        let by=4*i32::from(dy)+side*i32::from(dx);
+        let m=bx.abs().max(by.abs()).max(1);
+        let mut found=None;
+        walk_ray(x,y,(127*bx/m) as i8,(127*by/m) as i8,boss,mask,|hit,_,_| {
+            if hit==surface {return true} found=Some(hit);false
+        });
+        found
+    })
 }
 
 /// The super: the whole line. Each live part once, however many samples fall inside its
@@ -499,7 +517,7 @@ fn raycast(from_x: i16, from_y: i16, dx: i8, dy: i8, boss: &Boss, gear_mask: u8)
 /// vent rule, judged after the parts on this same beam have been damaged.
 fn raycast_beam(from_x: i16, from_y: i16, dx: i8, dy: i8, boss: &Boss, gear_mask: u8) -> Beam {
     let mut beam = Beam::default();
-    walk_ray(from_x, from_y, dx, dy, boss, gear_mask, |hit| {
+    walk_ray(from_x, from_y, dx, dy, boss, gear_mask, |hit, _, _| {
         match hit {
             Hit::Part(index) => beam.parts |= 1 << index,
             Hit::Core => beam.core = true,
@@ -630,6 +648,11 @@ fn fire(
     // to lower its bows. It leaves before anything that needs a boss. A seat already through
     // the gate is refused below outside a fight, so the muster's weapons-down rule is
     // unchanged for everyone in the pit.
+    if slot.zone == crate::state::ZONE_FORGE && arena.raid_combat_version >= crate::forge::VERSION && arena.phase == crate::state::PHASE_MUSTERING {
+        practice(slot, facing, dx, dy, tier, slot_now)?;
+        crate::forge::shoot(arena, slot.x, slot.y, dx, dy, tier.damage(class_of(slot) as u8));
+        return Ok(());
+    }
     if slot.zone == crate::state::ZONE_OSSUARY && arena.raid_combat_version >= 2 && arena.phase == crate::state::PHASE_MUSTERING {
         practice(slot, facing, dx, dy, tier, slot_now)?;
         crate::ossuary::shoot_lock(arena, slot.x, slot.y, dx, dy);
@@ -837,7 +860,7 @@ fn practice(
     // pit during `MUSTERING` reaches here and is refused exactly as it was before. The
     // waiting area and the range down its stairs are the two rooms with straw to shoot at;
     // the other side rooms keep their weapons down.
-    if !matches!(slot.zone, ZONE_LOBBY | ZONE_RANGE | crate::state::ZONE_OSSUARY) {
+    if !matches!(slot.zone, ZONE_LOBBY | ZONE_RANGE | crate::state::ZONE_OSSUARY | crate::state::ZONE_FORGE) {
         return Err(HeartrotError::WrongZone.into());
     }
     let class = class_of(slot);
@@ -879,14 +902,32 @@ fn shot_slot(
 /// See `docs/architecture/05-wire-abi.md` for the block, and [`parse_shot`] for the parser.
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     let (seat, dx, dy, tier) = parse_shot(data)?;
-    with_seat(program_id, accounts, seat, |arena, boss, slot, _| {
+    with_seat(program_id, accounts, seat, |arena, boss, roster, _| {
+        let slot = &mut roster.slots[usize::from(seat)];
         if !phase_takes_fire(arena.phase) && !phase_takes_practice(arena.phase) {
             return Err(HeartrotError::WrongPhase.into());
         }
 
         let slot_now = shot_slot(slot.zone, tier, || Ok(Clock::get()?.slot as u32))?;
 
-        fire(arena, boss, slot, dx, dy, tier, slot_now)
+        let glass = matches!(tier, Tier::Charged) && slot.zone == ZONE_ARENA
+            && crate::forge::relic(arena, usize::from(seat)) == crate::forge::GLASS;
+        let forks = if glass {glass_forks(slot.x, slot.y, dx, dy, boss, crate::gear::live_mask(arena))}
+            else {[None; 2]};
+        fire(arena, boss, slot, dx, dy, tier, slot_now)?;
+        let damage = (tier.damage(class_of(slot) as u8) + slot.arrow_bonus()) / 2;
+        for hit in forks.into_iter().flatten() {
+            let dealt = match hit {
+                Hit::Part(i) if i < N_PARTS => drain(&mut boss.parts[i], damage),
+                Hit::Part(i) => crate::gear::damage(arena, i-N_PARTS, damage),
+                Hit::Core if boss.vent_open == VENT_OPEN => drain(&mut boss.core_hp, damage),
+                Hit::Core => 0,
+            };
+            slot.damage_dealt=slot.damage_dealt.saturating_add(u32::from(dealt));
+            recompute_vent(boss, arena.raid_size, arena.difficulty);
+            if boss.core_hp==0 { arena.end_fight(OUTCOME_WIN); }
+        }
+        Ok(())
     })
 }
 
@@ -895,7 +936,7 @@ pub(super) fn with_seat(
     program_id: &Address,
     accounts: &mut [AccountView],
     seat: u8,
-    run: impl FnOnce(&mut Arena, &mut Boss, &mut PlayerSlot, &Address) -> ProgramResult,
+    run: impl FnOnce(&mut Arena, &mut Boss, &mut Players, &Address) -> ProgramResult,
 ) -> ProgramResult {
     let [arena_account, boss_account, players_account, authority, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -964,7 +1005,7 @@ pub(super) fn with_seat(
     if arena.seat_occupied & (1u32 << seat) == 0 {
         return Err(HeartrotError::SeatUnclaimed.into());
     }
-    run(arena, boss, slot, &arena_key)
+    run(arena, boss, players, &arena_key)
 }
 
 

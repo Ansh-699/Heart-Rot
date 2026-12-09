@@ -104,6 +104,7 @@ import {
   ZONE_ARENA,
   ZONE_LOBBY,
   ZONE_OSSUARY,
+  ZONE_FORGE,
   gateAt,
   isFurious,
   raidEventStamp,
@@ -129,6 +130,7 @@ import { ORDNANCE_DEFS, ORD_BULLET, ORD_BURST, ORD_THORN } from './ordnance.gen'
 import { play } from './sfx';
 import { Shot } from './Shot';
 import { Spawn } from './Spawn';
+import { EmberTrails, Forge, Lantern } from './Forge';
 import { Ossuary } from './Ossuary';
 import { WAITING } from './WaitingRoom';
 import { useViewport, type Room } from './viewport';
@@ -234,7 +236,7 @@ const PROP_HTML = { __html: PROP_DEFS } as const;
 function visibleBullets(bullets: readonly Bullet[], slots: readonly PlayerSlot[]): number[] {
   const live: number[] = [];
   for (let slot = 0; slot < bullets.length; slot++) {
-    if (bullets[slot]!.active !== 0) live.push(slot);
+    if (bullets[slot]!.active === 1) live.push(slot);
   }
   if (live.length <= VISIBLE_BULLETS) return live;
   const risk = live.map((slot) => bulletRisk(bullets[slot]!, slots));
@@ -365,7 +367,7 @@ export const CAMERA_EASE = 'cubic-bezier(0.65, 0, 0.20, 1)';
 const HOLD_CEILING_MS = 1000;
 
 /** Which room a `zone` byte names. The only place the two vocabularies are joined. */
-export const roomOf = (zone: number): Room => (zone === ZONE_ARENA ? 'arena' : zone === ZONE_OSSUARY ? 'ossuary' : 'lobby');
+export const roomOf = (zone: number): Room => (zone === ZONE_ARENA ? 'arena' : zone === ZONE_OSSUARY ? 'ossuary' : zone === ZONE_FORGE ? 'forge' : 'lobby');
 
 /**
  * Is this seat's content drawn right now? R3, and the ONE answer to it — the seat loop
@@ -1069,7 +1071,7 @@ export function Arena({
         shapeRendering="geometricPrecision"
         style={{ display: 'block', width: '100%', height: '100%' }}
         role="img"
-        aria-label={`${shown === 'ossuary' ? 'Flooded Ossuary' : 'Boss arena'}, tick ${arena.tick}, ${arena.aliveCount} raiders alive`}
+        aria-label={`${shown === 'ossuary' ? 'Flooded Ossuary' : shown === 'forge' ? 'Drowned Forge' : 'Boss arena'}, tick ${arena.tick}, ${arena.aliveCount} raiders alive`}
       >
         <defs>
           {/* The boss ends where the boss ENDS. At SCALE=3 the sprite is 810 units tall and
@@ -1134,8 +1136,9 @@ export function Arena({
         >
           {/* Rows 1-6: the active room, whole. Exactly one is mounted — R3 depends on it,
               and so does the frame budget: two rooms is two full scene rasters. */}
-          {shown === 'lobby' ? WAITING : shown === 'ossuary' ? <Ossuary arena={arena} /> : BOSS_ARENA}
+          {shown === 'lobby' ? WAITING : shown === 'ossuary' ? <Ossuary arena={arena} /> : shown === 'forge' ? <Forge arena={arena} /> : BOSS_ARENA}
           {shown === 'arena' && RAID_BACKDROPS[arena.difficulty]}
+          {shown === 'arena' && arena.forge && <><Lantern forge={arena.forge} /><EmberTrails arena={arena} /></>}
 
           {/* The side room the local seat is in, painted over the waiting area (its veil
               hides the hall) and UNDER every mover: the seats in it are drawn by the layer

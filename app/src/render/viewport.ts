@@ -69,7 +69,7 @@ export interface ViewRect {
 }
 
 /** Which room is on screen. Owned by `Passage.tsx`, not read from `slot.zone` directly. */
-export type Room = 'lobby' | 'ossuary' | 'arena';
+export type Room = 'lobby' | 'ossuary' | 'forge' | 'arena';
 
 /**
  * Masonry above the drawn lobby floor and floor below it, in units.
@@ -142,6 +142,7 @@ export const VIEWS: Readonly<Record<Room, ViewRect>> = {
   lobby: VIEW_LOBBY,
   arena: VIEW_ARENA,
   ossuary: VIEW_OSSUARY,
+  forge: VIEW_OSSUARY,
 };
 
 /**
@@ -179,6 +180,7 @@ export const KEEP: Readonly<Record<Room, ViewRect>> = {
   },
   arena: VIEW_ARENA,
   ossuary: VIEW_OSSUARY,
+  forge: VIEW_OSSUARY,
 };
 
 /**
@@ -241,7 +243,7 @@ export function fitViewBox(room: Room, stageW: number, stageH: number, chamber?:
   const w = h * a;
   return {
     x: clamp(v.x + v.w / 2 - w / 2, k.x + k.w - w, k.x),
-    y: chamber || a < 1 || room === 'ossuary' ? v.y + (v.h - h) / 2 : clamp(v.y + v.h - h, k.y + k.h - h, k.y),
+    y: chamber || a < 1 || room === 'ossuary' || room === 'forge' ? v.y + (v.h - h) / 2 : clamp(v.y + v.h - h, k.y + k.h - h, k.y),
     w,
     h,
     scale: stageW / w,

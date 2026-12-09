@@ -867,6 +867,9 @@ pub fn move_player(
         let nx = slot.x.saturating_add(dx);
         let ny = slot.y.saturating_add(dy);
         crate::ossuary::standable(nx, ny, broken).then_some((nx, ny))
+    } else if slot.zone == state::ZONE_FORGE {
+        let (nx, ny) = (slot.x.saturating_add(dx), slot.y.saturating_add(dy));
+        crate::forge::standable(nx, ny).then_some((nx, ny))
     } else {
         next_step(slot, dx, dy)
     }.ok_or(HeartrotError::BlockedByWall)?;
@@ -959,7 +962,9 @@ pub fn leave_seat(program_id: &Address, accounts: &mut [AccountView], data: &[u8
 /// already dropped (`hp == 0`, dead for the raid) is not subtracted twice; mid-fight the
 /// recount lands within one tick either way, so this only has to agree with it.
 fn release_seat(arena: &mut Arena, slot: &mut PlayerSlot, seat: u8) {
-    if slot.hp != 0 && (slot.zone == ZONE_ARENA || (slot.zone == state::ZONE_OSSUARY && arena.phase != state::PHASE_FIGHTING)) {
+    crate::forge::clear_seat(arena, usize::from(seat));
+    if slot.deaths > 0 { crate::weekly::mark_down(arena); }
+    if slot.hp != 0 && (slot.zone == ZONE_ARENA || (matches!(slot.zone, state::ZONE_OSSUARY | state::ZONE_FORGE) && arena.phase != state::PHASE_FIGHTING)) {
         arena.alive_count = arena.alive_count.saturating_sub(1);
     }
     *slot = PlayerSlot::zeroed();
@@ -1013,13 +1018,23 @@ pub fn enter_gate(
 }
 
 fn cross_gate(arena: &mut Arena, slot: &mut PlayerSlot, seat: usize) -> ProgramResult {
-    if slot.zone == state::ZONE_OSSUARY {
+    if matches!(slot.zone, state::ZONE_OSSUARY | state::ZONE_FORGE) {
         if slot.hp == 0 {
             return Err(HeartrotError::PlayerDead.into());
         }
         if arena.raid_combat_version < 2 || arena.phase == state::PHASE_LOBBY
-            || crate::ossuary::locks(arena) != 3 || !crate::ossuary::at_exit(slot.x, slot.y) {
+            || (slot.zone == state::ZONE_OSSUARY && (crate::ossuary::locks(arena) != 3 || !crate::ossuary::at_exit(slot.x, slot.y)))
+            || (slot.zone == state::ZONE_FORGE && (!crate::forge::cleared(arena) || !crate::forge::at_exit(slot.x, slot.y))) {
             return Err(HeartrotError::NotOnGate.into());
+        }
+        let first_floor = if crate::weekly::forge_first(arena) { state::ZONE_FORGE } else { state::ZONE_OSSUARY };
+        if arena.raid_combat_version >= crate::forge::VERSION && slot.zone == first_floor {
+            slot.zone = if first_floor == state::ZONE_FORGE { state::ZONE_OSSUARY } else { state::ZONE_FORGE };
+            if slot.zone == state::ZONE_FORGE { crate::forge::start(arena); }
+            (slot.x, slot.y) = (512 + ((seat as i16 % 5) - 2) * 16, 544);
+            slot.last_shot_tick = 0;
+            slot.facing = 0;
+            return Ok(());
         }
         if crate::ossuary::exploring(arena) {
             arena.fight_at_tick = arena.tick.saturating_add(crate::ossuary::REVEAL_TICKS);
@@ -1035,7 +1050,8 @@ fn cross_gate(arena: &mut Arena, slot: &mut PlayerSlot, seat: usize) -> ProgramR
         return Ok(());
     }
     let locked = locked_tier(arena);
-    let tier = gate_refusal(slot, locked)?;
+    let weekly = crate::weekly::is_weekly(arena.arena_id);
+    let tier = gate_refusal(slot, if weekly { Some(state::TIER_HARD) } else { locked })?;
     // The first raider through picks the boss for everyone: `difficulty` is written here
     // and nowhere else, once per incarnation, and `begin_next_incarnation` clears it. It
     // is written before the seat flips so the two facts land in one transaction — a seat
@@ -1045,17 +1061,21 @@ fn cross_gate(arena: &mut Arena, slot: &mut PlayerSlot, seat: usize) -> ProgramR
         // An existing lobby can adopt the new floor on its first valid crossing.
         // A party already gathering in the pit must finish under its original rules.
         if arena.phase == state::PHASE_LOBBY && arena.raid_size == 0 && arena.alive_count == 0 {
-            arena.raid_combat_version = arena.raid_combat_version.max(crate::gear::VERSION);
+            arena.raid_combat_version = arena.raid_combat_version.max(crate::forge::VERSION);
         }
         arena.difficulty = tier;
     }
 
+    crate::weekly::entered(arena);
     // `boss_tick` owns the arena entrance; a second definition here would read as a
     // teleport bug the first time anyone died. It is also inside the arena box by
     // construction — every `E` mark is a `P` tile — so the flip below cannot strand the
     // seat outside the only y range `move_player` will accept.
     let (x, y) = if arena.raid_combat_version >= 2 {
-        slot.zone = state::ZONE_OSSUARY;
+        slot.zone = if arena.raid_combat_version >= crate::forge::VERSION && crate::weekly::forge_first(arena) {
+            crate::forge::start(arena);
+            state::ZONE_FORGE
+        } else { state::ZONE_OSSUARY };
         (512 + ((seat as i16 % 5) - 2) * 16, 544 + (seat as i16 / 5) * 8)
     } else {
         slot.zone = ZONE_ARENA;
@@ -1079,7 +1099,7 @@ fn cross_gate(arena: &mut Arena, slot: &mut PlayerSlot, seat: usize) -> ProgramR
 
     // Cap rather than wrap: `alive_count` drives `bullets_per_volley = 3 + alive_count`,
     // and a wrapped count would fill the pool on the next volley.
-    if slot.zone != state::ZONE_OSSUARY || arena.phase != state::PHASE_FIGHTING {
+    if !matches!(slot.zone, state::ZONE_OSSUARY | state::ZONE_FORGE) || arena.phase != state::PHASE_FIGHTING {
         arena.alive_count = arena.alive_count.saturating_add(1).min(MAX_SEATS as u8);
     }
     Ok(())
@@ -1177,6 +1197,9 @@ mod tests {
     fn the_party_opens_one_floor_and_one_boss_countdown() {
         let mut arena = Arena::zeroed();
         arena.raid_combat_version = 2;
+        // A raid already gathering before the v4 upgrade keeps its v2 north gate.
+        arena.difficulty = TIER_HARD;
+        arena.alive_count = 1;
         let mut lead = PlayerSlot::zeroed();
         lead.hp_max = 150;
         (lead.x, lead.y) = (GATES[2].min_x, GATES[2].min_y);
@@ -1184,7 +1207,7 @@ mod tests {
         cross_gate(&mut arena, &mut lead, 0).unwrap();
         cross_gate(&mut arena, &mut ally, 1).unwrap();
         assert_eq!((lead.zone, ally.zone), (state::ZONE_OSSUARY, state::ZONE_OSSUARY));
-        assert_eq!((arena.difficulty, arena.alive_count), (TIER_HARD, 2));
+        assert_eq!((arena.difficulty, arena.alive_count), (TIER_HARD, 3));
         arena.try_set_phase(state::PHASE_MUSTERING).unwrap();
         arena.tick = 300;
         assert!(!arena.begin_fight());
@@ -1202,13 +1225,48 @@ mod tests {
         arena.tick += 15;
         (ally.x, ally.y) = (512, 208);
         cross_gate(&mut arena, &mut ally, 1).unwrap();
-        assert_eq!((arena.fight_at_tick, arena.alive_count), (330, 2));
+        assert_eq!((arena.fight_at_tick, arena.alive_count), (330, 3));
         assert!(!arena.begin_fight());
         arena.tick = 330;
         assert!(arena.begin_fight());
         assert!(cross_gate(&mut arena, &mut lead, 0).is_err());
 
 
+    }
+
+    #[test]
+    fn both_expedition_orders_require_both_floors() {
+        for forge_first in [false, true] {
+            let mut arena = Arena::zeroed();
+            arena.raid_combat_version = crate::forge::VERSION;
+            if forge_first {
+                arena.arena_id = crate::weekly::FLAG | 1;
+                arena.affix_seed[0] = 1;
+            }
+            let mut slot = PlayerSlot::zeroed();
+            slot.hp_max = 150;
+            (slot.x, slot.y) = (GATES[2].min_x, GATES[2].min_y);
+            cross_gate(&mut arena, &mut slot, 0).unwrap();
+            arena.try_set_phase(state::PHASE_MUSTERING).unwrap();
+            let floors = if forge_first { [state::ZONE_FORGE, state::ZONE_OSSUARY] }
+                else { [state::ZONE_OSSUARY, state::ZONE_FORGE] };
+            for expected in floors {
+                assert_eq!(slot.zone, expected);
+                (slot.x,slot.y)=(512,208);
+                assert!(cross_gate(&mut arena,&mut slot,0).is_err());
+                if expected==state::ZONE_OSSUARY {
+                    crate::ossuary::shoot_lock(&mut arena,92,448,0,-127);
+                    crate::ossuary::shoot_lock(&mut arena,930,448,0,-127);
+                } else {
+                    crate::forge::shoot(&mut arena,224,368,127,0,220);
+                    crate::forge::shoot(&mut arena,768,320,-127,0,220);
+                    assert!(crate::forge::cleared(&arena));
+                }
+                cross_gate(&mut arena,&mut slot,0).unwrap();
+            }
+            assert_eq!(slot.zone,ZONE_ARENA);
+            assert_eq!(arena.fight_at_tick, arena.tick+crate::ossuary::REVEAL_TICKS);
+        }
     }
 
     #[test]
@@ -1234,7 +1292,7 @@ mod tests {
                 (knight.x, knight.y) = (GATES[1].min_x, GATES[1].min_y);
                 cross_gate(&mut arena, &mut knight, 1).unwrap();
                 assert_eq!(knight.zone, if adopt { state::ZONE_OSSUARY } else { ZONE_ARENA });
-                assert_eq!(arena.raid_combat_version, if adopt { crate::gear::VERSION } else { version });
+                assert_eq!(arena.raid_combat_version, if adopt { crate::forge::VERSION } else { version });
             }
         }
     }

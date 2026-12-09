@@ -1,3 +1,4 @@
+import { decodeForge, type ForgeState } from './forge';
 /**
  * HEARTROT account decoding — the TypeScript half of the byte layout.
  *
@@ -138,6 +139,8 @@ export const ZONE_SECRET = SIDE_ZONE_BASE;
 export const ZONE_KEEP = SIDE_ZONE_BASE + 1;
 export const ZONE_RANGE = SIDE_ZONE_BASE + 2;
 export const ZONE_OSSUARY = 5;
+export const WEEKLY_FLAG = 1n << 63n;
+export const isWeekly = (id: bigint) => (id & WEEKLY_FLAG) !== 0n;
 
 /**
  * May a seat in `zone` step from `y` to `ny`? The mirror of `handlers::player::may_move_to`,
@@ -339,7 +342,8 @@ function tierN(tier: number): number {
  * then on, so a client that would send `enter_gate` from another doorway reads this first
  * and does not — that refusal never heals by standing still.
  */
-export function lockedTier(arena: Pick<ArenaAccount, 'raidSize' | 'aliveCount' | 'difficulty'> & Partial<Pick<ArenaAccount, 'raidCombatVersion' | 'phase'>>): number | null {
+export function lockedTier(arena: Pick<ArenaAccount, 'raidSize' | 'aliveCount' | 'difficulty'> & Partial<Pick<ArenaAccount, 'raidCombatVersion' | 'phase' | 'arenaId'>>): number | null {
+  if (arena.arenaId !== undefined && isWeekly(arena.arenaId)) return TIER_HARD;
   if ((arena.raidCombatVersion ?? 0) >= 2 && arena.phase !== undefined && arena.phase !== PHASE_LOBBY) return arena.difficulty;
   return arena.raidSize === 0 && arena.aliveCount === 0 ? null : arena.difficulty;
 }
@@ -681,7 +685,9 @@ export type ArenaAccount = {
   difficulty: number;
   raidCombatVersion?: number;
   /** Encounter v2. West/east lock bits and replicated boss equipment. */
+  entrants?: number;
   ossuaryLocks?: number;
+  forge?: ForgeState;
   sawHp?: number;
   harpoonHp?: number;
   gearLane?: number;
@@ -799,8 +805,8 @@ export type PlayerSlot = {
 export const RAID_BURST_RADIUS = 512;
 export const RAID_DODGE_TICKS = ticksFor(1800);
 export type RaidBlessing = 'fletching' | 'vitality' | 'resonance';
-export type RaidAction = 'dodge' | 'heartburst' | RaidBlessing;
-export const RAID_ACTIONS = ['dodge', 'heartburst', 'fletching', 'vitality', 'resonance'] as const;
+export type RaidAction = 'dodge' | 'heartburst' | RaidBlessing | 'glass' | 'ember' | 'lantern';
+export const RAID_ACTIONS = ['dodge', 'heartburst', 'fletching', 'vitality', 'resonance', 'glass', 'ember', 'lantern'] as const;
 export const RAID_EVENTS = ['none', 'dodge', 'perfect', 'heartburst'] as const;
 const GIFTS: readonly RaidBlessing[] = ['fletching', 'vitality', 'resonance'];
 
@@ -936,6 +942,8 @@ export function decodeArena(data: Uint8Array): ArenaAccount {
     raidSize: v.getUint8(o.raid_size),
     difficulty: v.getUint8(o.difficulty),
     raidCombatVersion: version,
+    forge: version >= 4 ? decodeForge(gearByte, v.getUint8(o.difficulty)) : undefined,
+    entrants: version >= 4 ? gearByte(120) : 0,
     ossuaryLocks: version >= 2 ? (seats >>> MAX_SEATS) & 3 : 0,
     sawHp: gearByte(0) | (gearByte(1) << 8),
     harpoonHp: gearByte(2) | (gearByte(3) << 8),

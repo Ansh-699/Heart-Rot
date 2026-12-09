@@ -19,6 +19,7 @@ import {
   faucetStatus,
   json,
   leaderboard,
+  honors, victoryReceipt,
   matchLeave,
   matchSettle,
   matchStart,
@@ -131,6 +132,8 @@ export default {
       if (request.method === 'GET' && pathname === '/api/faucet/status') {
         return await faucetStatus(env);
       }
+      if (request.method === 'GET' && pathname === '/api/honors') return await honors(env,new URL(request.url).searchParams);
+      if (request.method === 'GET' && pathname === '/api/victory') return await victoryReceipt(env,new URL(request.url).searchParams.get('address'));
       if (request.method === 'GET' && pathname === '/api/leaderboard') {
         return await leaderboard(env, new URL(request.url).searchParams.has('all'));
       }

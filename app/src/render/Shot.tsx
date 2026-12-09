@@ -74,6 +74,9 @@ import {
   ZONE_ARENA,
   ZONE_LOBBY,
   ZONE_OSSUARY,
+  ZONE_FORGE,
+  forgeRay,
+  glassForks,
   ossuaryLockInRay,
   OSSUARY_LOCK_RANGE,
   ZONE_RANGE,
@@ -413,6 +416,7 @@ export function Shot({
   // The beam, per seat; the strike pool, per PART. A part flashes the same whichever seat's
   // beam entered it, and two beams on one part inside {@link BEAM_MS} restart one flash —
   // twenty seats striking is not twenty sparks per part, the same rule the sounds follow.
+  const fork = useRef<Array<SVGPathElement | null>>([]);
   const beam = useRef<Array<SVGGElement | null>>([]);
   const beamHalo = useRef<Array<SVGLineElement | null>>([]);
   const beamCore = useRef<Array<SVGLineElement | null>>([]);
@@ -448,6 +452,7 @@ export function Shot({
       room !== undefined
         ? room === 'arena'
           ? ZONE_ARENA
+          : room === 'forge' ? ZONE_FORGE
           : room === 'ossuary' ? ZONE_OSSUARY
           : local !== undefined && sideRoomOf(local) !== null
             ? local
@@ -610,7 +615,13 @@ export function Shot({
     let dummy: number | null = null;
     const zone = players.slots[seat]?.zone;
     const chamber = zone === undefined ? null : roomRay(zone, x, y, dx, dy);
-    if (zone === ZONE_OSSUARY) {
+    if (zone === ZONE_FORGE) {
+      const target = arena?.forge && forgeRay(x, y, dx, dy, arena.forge);
+      const scale = 640 / (Math.hypot(dx, dy) || 1);
+      end = target ?? { x: x + dx * scale, y: y + dy * scale };
+      hit = null;
+      core = false;
+    } else if (zone === ZONE_OSSUARY) {
       const lock = ossuaryLockInRay(x, y, dx, dy);
       const scale = OSSUARY_LOCK_RANGE / (Math.hypot(dx, dy) || 1);
       end = lock ?? { x: x + dx * scale, y: y + dy * scale };
@@ -783,6 +794,15 @@ export function Shot({
       // The local seat's arrow is already in the air — drawn from the exact wire vector
       // ~127 ms ago. Drawing its echo too would be two writers on one node and a second
       // arrow out of the same bow.
+      if (fired && inRoom(seat) && slot.zone === ZONE_ARENA && slot.chargedShot && !slot.superShot && arena?.forge?.relics[seat] === 1) {
+        const [dx, dy] = aimOf(slot);
+        const branches = glassForks(slot.x, slot.y, dx, dy, bossRef.current, liveGearMask(arena));
+        const node = fork.current[seat];
+        if (node && branches.length) {
+          node.setAttribute('d', branches.map(({start, end}) => `M${start.x} ${start.y} L${end.x} ${end.y}`).join(' '));
+          node.animate([{ opacity: .95 }, { opacity: 0 }], { duration: reduced ? 100 : 235 });
+        }
+      }
       if (fired && seat === localSeat && slot.zone === ZONE_RANGE && inRoom(seat)) {
         const aim = aimOf(slot);
         const target = roomRay(slot.zone, slot.x, slot.y, aim[0], aim[1]);
@@ -913,6 +933,8 @@ export function Shot({
       <g aria-hidden="true" style={{ pointerEvents: 'none' }}>
         {Array.from({ length: MAX_SEATS }, (_, seat) => (
           <g key={seat}>
+            <path ref={el => void (fork.current[seat] = el)} data-glass-fork={seat} fill="none"
+              stroke="#bcf9f3" strokeWidth="3" opacity="0" />
             {/* The beam, under everything else of the seat's: halo first, white core over
                 it. Endpoints are set per launch; widths are the classes' (`styles.css`)
                 until the swell overrides them. */}

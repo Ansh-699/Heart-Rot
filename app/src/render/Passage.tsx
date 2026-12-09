@@ -87,6 +87,7 @@ import {
   ZONE_ARENA,
   ZONE_LOBBY,
   ZONE_OSSUARY,
+  ZONE_FORGE,
   gateAt,
   type Gate,
 } from '@heartrot/client';
@@ -213,7 +214,7 @@ const ALL_KEYFRAMES = [FADE_IN, FADE_OUT, ...GATES.map(liftOf), WASH, BLOOM, RIS
  * `ZONE_LOBBY` is a return to the waiting room and not a passage.
  */
 export function passageFires(prev: number | null, next: number): boolean {
-  return prev !== null && prev !== next && (next === ZONE_ARENA || next === ZONE_OSSUARY);
+  return prev !== null && prev !== next && (next === ZONE_ARENA || next === ZONE_OSSUARY || next === ZONE_FORGE);
 }
 
 
@@ -352,7 +353,7 @@ export function Passage(props: PassageProps) {
     const opens = !resync && passageFires(was, zone);
     if (opens) {
       const gate = GATES[lastGate.current ?? arena.difficulty] ?? HOME_GATE;
-      setBeat((b) => ({ n: (b?.n ?? 0) + 1, live: phase === PHASE_FIGHTING || was === ZONE_OSSUARY, to: roomOf(zone), gate }));
+      setBeat((b) => ({ n: (b?.n ?? 0) + 1, live: phase === PHASE_FIGHTING || was === ZONE_OSSUARY || was === ZONE_FORGE, to: roomOf(zone), gate }));
       // Latched here rather than only in the beat's own effect, so `covering` is true for
       // every re-run of THIS effect from the moment the beat opens — which is what finding
       // 2's guard below reads. The beat effect sets it again, because `reduced` changing

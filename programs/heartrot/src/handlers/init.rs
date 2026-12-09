@@ -565,7 +565,7 @@ pub fn init_arena(
         // `Arena::begin_fight()` at the flip into FIGHTING. Zero means "not scheduled" for
         // both, which is what `tick.rs` already tests for.
         state.phase = PHASE_LOBBY;
-        state.raid_combat_version = crate::gear::VERSION;
+        state.raid_combat_version = crate::forge::VERSION;
         state.arena_id = arena_id;
         state.incarnation = incarnation;
         // The crank signer PDA derives from this key, so it is what `boss_tick` authorizes
@@ -580,12 +580,14 @@ pub fn init_arena(
         // v1 affixes are deterministic. A VRF callback overwrites this field in v1.1 and
         // nothing else about the design changes; there is no token and no economy, so
         // there is nothing to gain by predicting a co-op boss's affixes.
-        state.affix_seed = derive_hash(
+        state.affix_seed = if crate::weekly::is_weekly(arena_id) {
+            derive_hash(program_id, b"weekly-descent", &[0;32], &crate::weekly::week(arena_id).to_le_bytes())
+        } else { derive_hash(
             program_id,
             DOMAIN_AFFIX,
             &arena_key,
             &incarnation.to_le_bytes()[..],
-        );
+        ) };
     }
 
     {

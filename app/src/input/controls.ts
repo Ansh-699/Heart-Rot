@@ -139,6 +139,7 @@ import {
   ZONE_LOBBY,
   ZONE_RANGE,
   ZONE_OSSUARY,
+  ZONE_FORGE,
   SUPER_MS,
   TICK_MS,
   ZONE_ARENA,
@@ -378,7 +379,7 @@ function moveAllowed(now: number, lastMoveAt: number): boolean {
 
 /** The program accepts practice arrows in two zones and raid arrows in a live pit. */
 function shotMode(phase: number, zone = phase === PHASE_FIGHTING ? ZONE_ARENA : ZONE_LOBBY) {
-  if (zone === ZONE_OSSUARY && phase === PHASE_MUSTERING) return 'practice';
+  if ((zone === ZONE_OSSUARY || zone === ZONE_FORGE) && phase === PHASE_MUSTERING) return 'practice';
   if (zone === ZONE_ARENA && phase === PHASE_FIGHTING) return 'combat';
   if (playable(phase) && (zone === ZONE_LOBBY || zone === ZONE_RANGE)) return 'practice';
   return null;

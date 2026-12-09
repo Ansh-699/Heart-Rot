@@ -71,6 +71,8 @@ use ephemeral_rollups_pinocchio::consts::EXTERNAL_UNDELEGATE_DISCRIMINATOR;
 pub mod error;
 pub mod guards;
 pub mod gear;
+pub mod forge;
+pub mod weekly;
 pub mod instruction;
 pub mod state;
 

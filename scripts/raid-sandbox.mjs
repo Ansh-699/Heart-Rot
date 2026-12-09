@@ -262,7 +262,7 @@ export async function startSandbox({ partHp = 400, coreHp = 700, expedition = fa
       return accepted.flat();
     }
     return { programId, sha256, connect, slot, bossState, advanceTicks, transactions, sessions, errors, close,
-      fixture: { read, edit, rpc, kitRpc, signer, arena, players, boss } };
+      fixture: { read, edit, rpc, kitRpc, endpoint, signer, arena, players, boss } };
   } catch (error) {
     await close();
     throw error;

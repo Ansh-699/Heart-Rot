@@ -50,8 +50,11 @@ import {
   ZONE_ARENA,
   ZONE_LOBBY,
   ZONE_OSSUARY,
+  ZONE_FORGE,
   ossuaryExit,
   ossuaryAim,
+  forgeAim,
+  forgeExit,
   autoAim,
   liveGearMask,
   classOf,
@@ -75,7 +78,7 @@ import {
 } from '@heartrot/client';
 
 import { attachControls, octantAim } from './input/controls';
-import { available, raidLoadout, type RaidIntent } from './input/raid-abilities';
+import { available, forgeActionAvailable, raidLoadout, type RaidIntent } from './input/raid-abilities';
 import { recordReceipt, recordSend, recordSignature } from './net/metrics';
 import DevPanel from './ui/DevPanel';
 import { createPredictor, type Predictor } from './net/predict';
@@ -557,13 +560,14 @@ function useGameplay(host: HTMLElement | null, link: Link) {
     let attached = true;
     const submitRaidAction = (action: RaidIntent): void => {
       const state = store.getState(), seat = mySeatSlot(state), loadout = raidLoadout(state);
-      if (!seat?.hp || !loadout || !state.arena || state.status !== 'live' ||
+      const forgeAction = action === 'glass' || action === 'ember' || action === 'lantern';
+      if (!seat?.hp || !state.arena || state.status !== 'live' ||
           state.match?.arenaPda !== match.arena || state.match.incarnation !== state.arena.incarnation ||
-          !available(action, loadout) || inFlight.has(action)) return;
+          (forgeAction ? !forgeActionAvailable(action, state) : !loadout || !available(action, loadout)) || inFlight.has(action)) return;
       const blessing = action !== 'dodge' && action !== 'heartburst';
       if (blessing && [...inFlight].some(a => a !== 'dodge' && a !== 'heartburst')) return;
       const instruction = raidAction({ ...common, boss: match.boss, session, seat: match.seat,
-        incarnation: state.arena.incarnation, action, claimedBlessings: loadout.blessings.length });
+        incarnation: state.arena.incarnation, action, claimedBlessings: loadout?.blessings.length ?? 0 });
       inFlight.add(action);
       setPending([...inFlight]);
       const id = recordSend(undefined, action);
@@ -712,6 +716,7 @@ function useGameplay(host: HTMLElement | null, link: Link) {
         const state = store.getState();
         const zone = mySeatSlot(state)?.zone;
         const { x, y, facing } = predictor.self;
+        if (zone === ZONE_FORGE && state.arena?.forge) return forgeAim(x, y, state.arena.forge) ?? octantAim(facing);
         if (zone === ZONE_OSSUARY) return ossuaryAim(x, y, state.arena?.ossuaryLocks ?? 0) ?? octantAim(facing);
         if (zone === ZONE_ARENA && state.boss) return autoAim(x, y, state.boss, liveGearMask(state.arena)) ?? octantAim(facing);
         return (zone === undefined ? null : rangeAim(zone, x, y)) ?? octantAim(facing);
@@ -835,9 +840,10 @@ function useGateEntry(link: Link): void {
       // it sends into `WrongPhase`, and `Gate.tsx`'s dev self-check pins the mirror.
       if (!gateOpen(state.arena?.phase ?? PHASE_LOBBY)) return;
       const slot = mySeatSlot(state);
-      if (!slot || slot.hp === 0 || (slot.zone !== ZONE_LOBBY && slot.zone !== ZONE_OSSUARY)) return;
-      const exitingFloor = slot.zone === ZONE_OSSUARY;
-      if (exitingFloor && (state.arena?.ossuaryLocks !== 3 || !ossuaryExit(slot.x, slot.y))) return;
+      if (!slot || slot.hp === 0 || (slot.zone !== ZONE_LOBBY && slot.zone !== ZONE_OSSUARY && slot.zone !== ZONE_FORGE)) return;
+      const exitingFloor = slot.zone !== ZONE_LOBBY;
+      if (slot.zone === ZONE_FORGE && (!state.arena?.forge?.cleared || !forgeExit(slot.x, slot.y))) return;
+      if (slot.zone === ZONE_OSSUARY && (state.arena?.ossuaryLocks !== 3 || !ossuaryExit(slot.x, slot.y))) return;
       // Any of the three gates; `gateAt` is the predicate `enter_gate` runs.
       const here = exitingFloor ? state.arena?.difficulty ?? null : gateAt(slot.x, slot.y);
       if (here === null) return;
@@ -918,7 +924,7 @@ function useMuster(): void {
   const store = useStore();
   const throughGate = useSelect((s) => {
     const zone = mySeatSlot(s)?.zone;
-    return zone === ZONE_ARENA || zone === ZONE_OSSUARY;
+    return zone === ZONE_ARENA || zone === ZONE_OSSUARY || zone === ZONE_FORGE;
   });
   const asleep = useSelect((s) => s.arena?.phase === PHASE_LOBBY);
 

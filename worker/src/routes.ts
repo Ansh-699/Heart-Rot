@@ -27,6 +27,7 @@ import {
 } from '@solana/kit';
 import {
   LEADERBOARD_CAP,
+  isWeekly, weeklyLobbyStart, victoryPda, weeklyNumber, weeklyBoards, firstTrophies, VICTORY_SIZE, decodeVictory,
   OUTCOME_UNDECIDED,
   OUTCOME_WIN,
   PHASE_FIGHTING,
@@ -56,6 +57,7 @@ import {
   leaveSeat,
   ZONE_ARENA,
   ZONE_OSSUARY,
+  ZONE_FORGE,
   type PlayersAccount,
   matchPdas,
   raiderTag,
@@ -556,13 +558,14 @@ async function childBumpsCanonical(programId: Address, arena: Address): Promise<
 async function openArena(
   c: Ctx,
   ctx: RouteContext,
+  weeklyHead?: bigint,
 ): Promise<{ arenaId: bigint; incarnation: number; erFqdn?: string } | null> {
-  const board = await accountData(c.base, await leaderboardPda(c.programId));
+  const board = weeklyHead === undefined ? await accountData(c.base, await leaderboardPda(c.programId)) : null;
   // A leaderboard that exists but has recorded nothing reads `last_arena_id == 0`, which
   // is not an arena id at all — `arenaIdField` rejects 0 on the way in, so returning it
   // would make `/api/match/start` answer `wrong_arena` to the correct request forever.
   const last = board ? decodeLeaderboard(board).lastArenaId : 0n;
-  const head = last > 0n ? last : 1n;
+  const head = weeklyHead ?? (last > 0n ? last : 1n);
 
   // Two bounds, because they guard different things. `occupied` is the original
   // ARENA_SCAN budget: how many unusable *matches* to walk past before giving up. `step`
@@ -643,7 +646,7 @@ async function openArena(
         // by someone impatient, and `next_incarnation` plus a 30 s confirm is exactly
         // the wait that produced the 500 they saw. Roll it in the background and keep
         // looking for a room that is joinable right now.
-        if (rollable(state) && !rolling) {
+        if (weeklyHead === undefined && rollable(state) && !rolling) {
           rolling = true;
           rollForwardLater(c, ctx, pdas);
         }
@@ -927,7 +930,7 @@ function sweepIdleSeats(
               slot.occupied &&
               slot.seat !== args.keep &&
               // Idle anywhere outside the pit: the waiting area, or the room behind its door.
-              slot.zone !== ZONE_ARENA && slot.zone !== ZONE_OSSUARY &&
+              slot.zone !== ZONE_ARENA && slot.zone !== ZONE_OSSUARY && slot.zone !== ZONE_FORGE &&
               idleSlots(slot) >= IDLE_SLOTS,
           )
           .slice(0, IDLE_SWEEP_MAX);
@@ -1040,6 +1043,7 @@ export async function sessionInit(env: Env, body: unknown, ctx: RouteContext): P
   const sessionPubkey = field(body, 'sessionPubkey');
   if (!isAddress(sessionPubkey)) throw new BadRequest('sessionPubkey is not a valid address');
 
+  const weekly = (body as Record<string, unknown>).descent === 'weekly';
   const rawSkin = (body as Record<string, unknown>).skinId;
   const skinId = rawSkin === undefined ? 0 : rawSkin;
   if (typeof skinId !== 'number' || !Number.isInteger(skinId) || skinId < 0 || skinId >= SKIN_COUNT) {
@@ -1064,7 +1068,8 @@ export async function sessionInit(env: Env, body: unknown, ctx: RouteContext): P
 
   const c = await context(env);
   const hint = (body as Record<string, unknown>).resume;
-  if (hint) {
+  if (hint && typeof hint === 'object' && 'arenaId' in hint && typeof hint.arenaId === 'string'
+      && /^[1-9][0-9]{0,19}$/.test(hint.arenaId) && isWeekly(BigInt(hint.arenaId)) === weekly) {
     const resumed = await preClaim(() => resumeSeat(c, hint, identity, sessionPubkey));
     if (resumed) return resumed;
   }
@@ -1073,7 +1078,7 @@ export async function sessionInit(env: Env, body: unknown, ctx: RouteContext): P
   // two hops of ~150 ms each from this ISP; the gauge is not needed until the gate below,
   // which still runs before anything is claimed or spent.
   const [treasury, open] = await preClaim(() =>
-    Promise.all([treasuryTier(c), openArena(c, ctx)]),
+    Promise.all([treasuryTier(c), openArena(c, ctx, weekly ? weeklyLobbyStart(Date.now()) : undefined)]),
   );
   if (treasury.tier === 4) return json({ error: 'treasury_low', tier: treasury.tier }, 503);
 
@@ -1196,13 +1201,23 @@ export async function sessionInit(env: Env, body: unknown, ctx: RouteContext): P
 export async function matchStart(env: Env, body: unknown, ctx: RouteContext): Promise<Response> {
   const requested = arenaIdField(body);
 
-  await resolveIdentity(body, env);
+  const identity = await resolveIdentity(body, env);
 
   const c = await context(env);
+  // A held weekly seat can start from its original matchmaking window after UTC rollover.
+  const findRoom = async () => {
+    if (!isWeekly(requested)) return openArena(c, ctx);
+    const pdas = await matchPdas(c.programId, requested);
+    const { state, erFqdn } = await readArena(c, pdas.arena);
+    if (!state || !erFqdn || state.phase !== PHASE_LOBBY) return null;
+    const b = await accountData(createRpc(erFqdn), pdas.players);
+    if (!b || !decodePlayers(b).slots.some(s => s.occupied && s.identity.every((n,i) => n === identity[i]))) return null;
+    return { arenaId: requested, incarnation: state.incarnation, erFqdn };
+  };
   // See `sessionInit`: same two independent base reads, same gate order — the tier is
   // checked before this route sends anything.
   const [treasury, open] = await preClaim(() =>
-    Promise.all([treasuryTier(c), openArena(c, ctx)]),
+    Promise.all([treasuryTier(c), findRoom()]),
   );
   if (treasury.tier === 4) return json({ error: 'treasury_low', tier: treasury.tier }, 503);
 
@@ -1410,7 +1425,13 @@ async function recordMatch(
   // off the `Arena` account it is handed. Tag 10 is absent from `ZERO_ARG_TAGS`, so a
   // trailing block would be ignored in silence rather than rejected — which is exactly
   // why it must not be sent.
+  const arenaBytes = await accountData(c.base, pdas.arena);
+  if (!arenaBytes) throw Error('Cannot record uncommitted arena');
+  const state = decodeArena(arenaBytes);
+  const victory = (state.raidCombatVersion ?? 0) >= 4 && state.outcome === OUTCOME_WIN
+    ? await victoryPda(c.programId, state.arenaId, state.incarnation) : undefined;
   const ix = writeLeaderboard({
+    victory,
     programId: c.programId,
     payer: c.treasury.address,
     leaderboard,
@@ -1822,4 +1843,40 @@ export async function leaderboard(env: Env, all = false): Promise<Response> {
   const response = json({ rows, total: board === null ? 0 : board.totalWritten });
   response.headers.set('cache-control', 'public, max-age=30');
   return response;
+}
+
+/** Victories are immutable, program-owned accounts written during base-layer recording. */
+export async function honors(env: Env, query: URLSearchParams): Promise<Response> {
+  const c = await context(env);
+  const week = Number(query.get('week') ?? weeklyNumber(Date.now()));
+  if (!Number.isSafeInteger(week) || week < 0 || week > weeklyNumber(Date.now())) throw new BadRequest('Invalid week');
+  const profile = query.get('raider') ?? '';
+  if (profile && !/^[1-9A-HJ-NP-Za-km-z]{16,22}$/.test(profile)) throw new BadRequest('Invalid raider');
+  const rows = await c.base.getProgramAccounts(c.programId, {
+    commitment: 'finalized', encoding: 'base64', filters: [{dataSize: BigInt(VICTORY_SIZE)}],
+  }).send();
+  // Scan the small devnet archive once. Index receipt PDAs if archive size outgrows provider response limits.
+  const wins = rows.map(({pubkey, account}) => ({ address: pubkey, ...decodeVictory(bytesOf(account.data[0])) }));
+  const recent = wins.sort((a,b) => b.slot-a.slot || a.address.localeCompare(b.address)).slice(0,10);
+  return json({week, ...weeklyBoards(wins, week), trophies: firstTrophies(wins, profile), recent});
+}
+
+export async function victoryReceipt(env: Env, key: string | null): Promise<Response> {
+  if (!key || !isAddress(key)) throw new BadRequest('Invalid victory');
+  const c = await context(env);
+  const {value} = await c.base.getAccountInfo(key, {commitment:'finalized',encoding:'base64'}).send();
+  if (!value || value.owner !== c.programId || value.space !== BigInt(VICTORY_SIZE)) return json({error:'unknown_victory'},404);
+  const run = decodeVictory(bytesOf(value.data[0]));
+  if (await victoryPda(c.programId,BigInt(run.arenaId),run.incarnation) !== key) return json({error:'unknown_victory'},404);
+  let before: Signature | undefined;
+  // Only the original base recording transaction can have created the immutable account.
+  for (;;) {
+    const sigs = await c.base.getSignaturesForAddress(key,{commitment:'finalized',limit:100, ...(before ? {before} : {})}).send();
+    const first = sigs.filter(s => !s.err && Number(s.slot) === run.slot).at(-1);
+    if(first) return Response.redirect('https://explorer.solana.com/tx/'+first.signature+'?cluster=devnet',302);
+    if(sigs.length<100 || Number(sigs.at(-1)!.slot)<run.slot) break;
+    before=sigs.at(-1)!.signature;
+  }
+  // RPC retention can expire a signature while the finalized receipt account remains.
+  return Response.redirect('https://explorer.solana.com/address/'+key+'?cluster=devnet',302);
 }

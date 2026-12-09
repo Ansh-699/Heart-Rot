@@ -290,7 +290,7 @@ pub fn assert_session_authority(
 /// or side-room occupant cannot arm the scheduler, including in a legacy raid.
 #[inline(always)]
 pub fn assert_any_raider(players: &Players) -> Result<(), ProgramError> {
-    if players.slots.iter().any(|slot| matches!(slot.zone, ZONE_ARENA | crate::state::ZONE_OSSUARY)) {
+    if players.slots.iter().any(|slot| matches!(slot.zone, ZONE_ARENA | crate::state::ZONE_OSSUARY | crate::state::ZONE_FORGE)) {
         Ok(())
     } else {
         Err(HeartrotError::NoRaiders.into())

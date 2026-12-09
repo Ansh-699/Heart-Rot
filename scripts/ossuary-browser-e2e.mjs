@@ -2,11 +2,12 @@
 // PW_HOME=/path/to/playwright-project node scripts/ossuary-browser-e2e.mjs [appUrl] [heartrot.so]
 import assert from 'node:assert/strict';
 import { joinGuest, openBrowser, startSandbox, waitFor } from './raid-sandbox.mjs';
-const { decodeArena, ossuaryAim, ZONE_ARENA, ZONE_OSSUARY } = await import('@heartrot/client');
+const { decodeArena, ossuaryAim, ZONE_ARENA, ZONE_OSSUARY, ZONE_FORGE } = await import('@heartrot/client');
 
 const url = process.argv[2] || 'http://127.0.0.1:5173';
 const sandbox = await startSandbox({ expedition: true, binaryPath: process.argv[3] });
-let browser;
+let browser, heartbeat;
+let clockWrite = Promise.resolve();
 const state = async () => decodeArena(await sandbox.fixture.read(sandbox.fixture.arena));
 async function walk(page, key, seat, arrived) {
   await page.keyboard.down(key);
@@ -36,6 +37,7 @@ try {
   let phone = await mobile.newPage();
   await joinGuest(desktop, url, sandbox, 0);
   await joinGuest(phone, url, sandbox, 1);
+  heartbeat = setInterval(() => { clockWrite = clockWrite.then(() => sandbox.advanceTicks(1)); }, 800);
   await walk(desktop, 'ArrowUp', 0, slot => slot.zone === ZONE_OSSUARY);
   await stick(phone, 0, -1, slot => slot.zone === ZONE_OSSUARY);
   for (const page of [desktop, phone]) {
@@ -69,11 +71,24 @@ try {
   }
   // Release at the center of the 128-unit bridge with room for in-flight steps.
   await walk(desktop, 'ArrowRight', 0, s => s.x >= 480);
+  await walk(desktop, 'ArrowUp', 0, s => s.zone === ZONE_FORGE);
+  await desktop.getByRole('img', { name: /Drowned Forge, tick/ }).waitFor();
+  await desktop.locator('[data-enemy="shield"]').waitFor();
+  await phone.getByLabel('seat 0, in the forge').waitFor({ state: 'attached' });
+  // With the test crank paused, the shield holds its initial south-facing stance.
+  await walk(desktop, 'ArrowUp', 0, s => s.y <= 272);
+  for (let attempt = 0; attempt < 30 && !(await state()).forge.cleared; attempt++) {
+    await desktop.keyboard.press('Space');
+    await desktop.waitForTimeout(500);
+  }
+  assert((await state()).forge.cleared, 'a signed volley clears both Forge enemies');
+  await desktop.getByRole('button', { name: /Glass Fletching/ }).click();
+  await waitFor(async () => (await state()).forge.relics[0] === 1, 'signed glass relic');
   await walk(desktop, 'ArrowUp', 0, s => s.zone === ZONE_ARENA);
   await phone.getByLabel('seat 0, in the pit').waitFor({ state: 'attached' });
   await desktop.getByRole('img', { name: /Boss arena, tick/ }).waitFor();
   const end = await state();
-  assert.equal(end.fightAtTick, end.tick + 30);
+  assert(end.fightAtTick > end.tick && end.fightAtTick <= end.tick + 30);
   const receipts = await Promise.all([0, 1].map(s => sandbox.transactions(s)));
   for (const actual of receipts) for (const tag of [5, 6, 7]) assert(actual.some(tx => tx.data[0] === tag));
   assert.deepEqual(sandbox.errors, []);
@@ -90,6 +105,8 @@ try {
   console.error('Page errors', sandbox.errors);
   throw error;
 } finally {
+  clearInterval(heartbeat);
+  await clockWrite;
   await browser?.close();
   await sandbox.close();
 }

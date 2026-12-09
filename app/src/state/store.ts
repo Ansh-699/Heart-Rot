@@ -32,7 +32,9 @@ import { recordWorld, recordWrites } from '../net/metrics';
 import {
   CLASS_ARCHER,
   ZONE_ARENA,
+  isWeekly, TIER_HARD,
   ZONE_OSSUARY,
+  ZONE_FORGE,
   createRpc,
   guestProof,
   loadOrCreateSession,
@@ -668,6 +670,7 @@ export function createStore(): Store {
             ...(await identity()),
             sessionPubkey: sessionKey.address,
             resume: resumeHint(sessionKey.address),
+            descent: new URLSearchParams(location.search).get('descent') === 'weekly' ? 'weekly' : 'regular',
             skinId,
             classId,
           });
@@ -675,7 +678,7 @@ export function createStore(): Store {
           // until the sync layer has taken its `getMultipleAccounts` snapshot, because
           // subscribing alone delivers nothing until the next write.
           rememberSeat(sessionKey.address, match);
-          set({ match, status: 'connecting' });
+          set({ match, status: 'connecting', ...(isWeekly(BigInt(match.arenaId)) ? {wantTier:TIER_HARD} : {}) });
           return;
         } catch (error) {
           if (attempt === WARM_RETRIES || !WARMING.has(code(error))) throw error;
@@ -803,7 +806,7 @@ export function createStore(): Store {
       recordWorld(update.arena?.tick, slot?.lastMoveSeq, slot?.lastShotTick);
       recordWrites(update.arena?.tick, update.players?.slots);
       // Through a gate: the wish is spent, whichever gate it was.
-      if (state.wantTier !== null && (slot?.zone === ZONE_ARENA || slot?.zone === ZONE_OSSUARY)) set({ wantTier: null });
+      if (state.wantTier !== null && (slot?.zone === ZONE_ARENA || slot?.zone === ZONE_OSSUARY || slot?.zone === ZONE_FORGE)) set({ wantTier: null });
 
       // Our seat is gone. Someone released it — another tab of ours pressing Exit, a
       // beacon from a window that closed, or the Worker's reaper — and the match we are
@@ -938,7 +941,7 @@ export function screenOf(state: State): Screen {
     return state.skinChosen ? 'joining' : 'select';
   }
   const zone = mySeatSlot(state)?.zone;
-  return zone === ZONE_ARENA || zone === ZONE_OSSUARY ? 'arena' : 'lobby';
+  return zone === ZONE_ARENA || zone === ZONE_OSSUARY || zone === ZONE_FORGE ? 'arena' : 'lobby';
 }
 
 // ---------------------------------------------------------------------------

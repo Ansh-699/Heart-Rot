@@ -1,3 +1,4 @@
+import { Honors } from '../ui/Honors';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { isMuted, play, setMuted } from '../render/sfx';
 
@@ -69,6 +70,7 @@ export function DungeonMenu() {
   const [guide, setGuide] = useState<Page | null>(null);
   const [muted, updateMuted] = useState(isMuted);
   const [full, setFull] = useState(() => Boolean(document.fullscreenElement));
+  const [honors,setHonors] = useState(false);
   const [screenError, setScreenError] = useState('');
   const hero = useRef<HTMLElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -100,6 +102,7 @@ export function DungeonMenu() {
           <nav className="menu-nav" aria-label="Main navigation">
             <button className="menu-nav-active" aria-current="page" onClick={() => menu.current?.scrollTo({top: 0})}><Icon name="arch" /> Dungeon</button>
             <button onClick={() => setGuide('controls')}><Icon name="book" /> Field guide</button>
+            <button onClick={() => setHonors(true)}>Trophy wall</button>
           </nav>
           <div className="menu-tools">
             <button className="menu-tool sound-tool" onClick={sound} aria-label={muted ? 'Unmute sound' : 'Mute sound'} aria-pressed={!muted} title={muted ? 'Unmute sound' : 'Mute sound'}>
@@ -133,7 +136,7 @@ export function DungeonMenu() {
               <p className="threshold-intro">Something still beats below the raid hall. Draw your bow, break its thorn-covered armor, and strike the heart with your party.</p>
               <div className="menu-actions">
                 <a className="descend-action" href="?mode=raid" onClick={() => play('door')}><Icon name="sword" /> Enter raid <Icon name="arrow" /></a>
-                <button className="raid-action" onClick={() => setGuide('controls')}><Icon name="book" /> How to play</button>
+                <a className="raid-action" href="?mode=raid&descent=weekly" onClick={()=>play('door')}>Weekly descent</a>
               </div>
             </div>
             <div className="threshold-location"><Icon name="pin" /> The Threshold</div>
@@ -152,6 +155,7 @@ export function DungeonMenu() {
           </div>
         </section>
       </main>
+      {honors && <Honors onClose={()=>setHonors(false)} />}
       {guide !== null && <FieldGuide initial={guide} onClose={() => setGuide(null)} />}
     </div>
   );

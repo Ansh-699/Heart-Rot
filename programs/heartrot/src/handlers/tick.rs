@@ -706,7 +706,7 @@ fn step(arena: &mut Arena, boss: &mut Boss, players: &mut Players) {
     // Incoming damage is the third raid-size knob, read off the same high-water mark as
     // the vent threshold and the core, once per tick: `state.rs` owns both curves and
     // their endpoints. Solo takes 2 / 15, twenty take the 8 / 45 the crank always dealt.
-    let per_bullet = bullet_damage(arena.raid_size, arena.difficulty);
+    let per_bullet = bullet_damage(arena.raid_size, arena.difficulty) + crate::weekly::damage_bonus(arena);
     let per_slam = slam_damage(arena.raid_size, arena.difficulty);
 
     // ---- 2. advance bullets, and collide ---------------------------------
@@ -816,6 +816,7 @@ fn step(arena: &mut Arena, boss: &mut Boss, players: &mut Players) {
     // `vent_open` would lunge over a chest that closed 100 ms ago. Nothing between the
     // bullet loop and here touches `parts` — only `shoot` does, in its own transaction —
     // so moving it changes no value, only when it is available.
+    if arena.raid_combat_version >= crate::forge::VERSION {crate::forge::trails_tick(arena,boss,players);}
     recompute_vent(boss, arena.raid_size, arena.difficulty);
 
     // ---- 4. the hand slam -------------------------------------------------
@@ -890,7 +891,7 @@ fn step(arena: &mut Arena, boss: &mut Boss, players: &mut Players) {
         boss.attack_timer = VOLLEY_INTERVAL_TICKS;
         if elapsed == Some(gear::OPENING) && live_n > 0 {
             // The first shot follows the exact centerline shown during the opening.
-            if let Some(bullet) = arena.bullets.iter_mut().find(|b| b.active != BULLET_ACTIVE) {
+            if let Some(bullet) = arena.bullets.iter_mut().find(|b| b.active == BULLET_FREE) {
                 bullet.x = boss.x.saturating_add(crate::hitboxes::CORE_X as i16);
                 bullet.y = boss.y.saturating_add(crate::hitboxes::CORE_Y as i16);
                 bullet.dx = 0;
@@ -957,9 +958,16 @@ fn step(arena: &mut Arena, boss: &mut Boss, players: &mut Players) {
     // outcome already recorded, and returns `false` rather than `Err`, which is the only
     // shape a crank can use. So when `shoot` recorded the win 200 ms ago this call changes
     // nothing, and the win does not become an enrage one tick later.
+    if arena.raid_combat_version >= crate::forge::VERSION {
+        if players.slots.iter().any(|s| s.deaths != 0) { crate::weekly::mark_down(arena); }
+        crate::forge::lantern_tick(arena, players);
+        live_n = players.slots.iter().filter(|s| s.zone == ZONE_ARENA && s.hp != 0).count();
+        arena.alive_count = live_n as u8;
+    }
     let outcome = if boss.core_hp == 0 {
         OUTCOME_WIN
-    } else if live_n == 0 {
+    } else if live_n == 0 && !(arena.raid_combat_version >= crate::forge::VERSION
+        && players.slots.iter().any(|s| s.hp > 0 && matches!(s.zone, crate::state::ZONE_FORGE | crate::state::ZONE_OSSUARY))) {
         OUTCOME_WIPE
     } else if arena.enrage_at_tick != 0 && tick >= arena.enrage_at_tick {
         OUTCOME_ENRAGE
@@ -1123,7 +1131,8 @@ fn spawn_volley(
         if spawned == wanted {
             break;
         }
-        let slot_free = arena.bullets[cursor].active != BULLET_ACTIVE;
+        let slot_free = arena.bullets[cursor].active == BULLET_FREE
+            && (arena.raid_combat_version < crate::forge::VERSION || cursor < MAX_BULLETS - MAX_SEATS);
         let slot_index = cursor;
         cursor = (cursor + 1) % MAX_BULLETS;
         if !slot_free {
