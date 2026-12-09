@@ -106,6 +106,7 @@ import {
   type MatchConnections,
   type PlayerSlot,
 } from '@heartrot/client';
+import { readCrankTaskId } from './read-crank-task-id';
 
 // ---------------------------------------------------------------------------
 // Constants mirrored from the program. Read, never invented.
@@ -542,7 +543,7 @@ async function openMatch(
   }
 
   const startSig = await sendInstructions(match.er, treasury, [
-    startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   await erOk(match.er, startSig, 'start_match');
   const armed = await snapshot(match.er, arena, boss, players);
@@ -930,7 +931,7 @@ async function endMatch(
 ): Promise<void> {
   const before = await snapshot(match.er, arena, boss, players);
   const settleSig = await sendInstructions(match.er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   await erOk(match.er, settleSig, 'settle', 45_000);
   log('settle', {
@@ -1055,8 +1056,9 @@ async function settleOnly(arenaId: bigint): Promise<void> {
   if (route === undefined) throw new Error('no route for devnet-as');
   const er = createRpc(route.fqdn);
   const before = await snapshot(er, arena, boss, players);
+  const crankTaskId = await readCrankTaskId(er, arena);
   const sig = await sendInstructions(er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players, crankTaskId }),
   ]);
   await erOk(er, sig, 'settle', 45_000);
   log('settle_only', {

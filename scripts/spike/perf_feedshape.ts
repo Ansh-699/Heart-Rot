@@ -101,6 +101,7 @@ import {
   type PlayerSlot,
   type PlayersAccount,
 } from '@heartrot/client';
+import { readCrankTaskId } from './read-crank-task-id';
 
 const PROGRAM_ID = 'JCfWB9zDXYqAv2or2GVriN39enEudWstz3M8sKvVkzc5' as Address;
 const BASE_URL = 'https://api.devnet.solana.com';
@@ -587,8 +588,9 @@ async function settleOnly(arenaId: bigint): Promise<void> {
   const route = (await getRoutes()).find((r) => r.identity === DEVNET_AS_IDENTITY);
   if (route === undefined) throw new Error('no route for devnet-as');
   const er = createRpc(route.fqdn);
+  const crankTaskId = await readCrankTaskId(er, arena);
   const sig = await sendInstructions(er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players, crankTaskId }),
   ]);
   log('settle', { arenaId: arenaId.toString(), signature: sig });
 }
@@ -824,7 +826,7 @@ async function main(): Promise<void> {
   }
 
   const startSig = await sendInstructions(er, treasury, [
-    startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   log('start_match', { signature: startSig });
   for (let i = 0; i < 40 && latestArena?.phase !== PHASE_FIGHTING; i += 1) await sleep(250);
@@ -856,7 +858,7 @@ async function main(): Promise<void> {
 
   feed.close();
   const settleSig = await sendInstructions(er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   log('settle', { arenaId: arenaId.toString(), signature: settleSig });
   process.exit(0);

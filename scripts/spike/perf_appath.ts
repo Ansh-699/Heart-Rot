@@ -105,6 +105,7 @@ import {
   type MatchConnections,
   type Session,
 } from '@heartrot/client';
+import { readCrankTaskId } from './read-crank-task-id';
 
 import { ROUTER_WS_ENDPOINT, subscribeMatch } from '../../app/src/net/subscribe';
 
@@ -374,8 +375,9 @@ async function settleOnly(arenaId: bigint): Promise<void> {
   const route = (await getRoutes()).find((r) => r.identity === DEVNET_AS_IDENTITY);
   if (route === undefined) throw new Error('no route for devnet-as');
   const er = createRpc(route.fqdn);
+  const crankTaskId = await readCrankTaskId(er, arena);
   const sig = await sendInstructions(er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players, crankTaskId }),
   ]);
   await confirmEr(er, sig, 'settle', 40_000);
   log('settle_only', { arenaId: arenaId.toString(), signature: sig });
@@ -454,7 +456,7 @@ async function main(): Promise<void> {
   log('connected', { erFqdn: match.erFqdn, routerWs: ROUTER_WS_ENDPOINT });
 
   const startSig = await sendInstructions(match.er, treasury, [
-    startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   await confirmEr(match.er, startSig, 'start_match');
   log('start_match', { signature: startSig });
@@ -652,7 +654,7 @@ async function main(): Promise<void> {
   });
 
   const settleSig = await sendInstructions(match.er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   await confirmEr(match.er, settleSig, 'settle', 40_000);
   log('settled', { signature: settleSig, arenaId: arenaId.toString() });

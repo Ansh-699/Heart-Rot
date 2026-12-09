@@ -117,6 +117,7 @@ import {
   type MatchConnections,
   type Session,
 } from '@heartrot/client';
+import { readCrankTaskId } from './read-crank-task-id';
 
 /**
  * `HR_PROGRAM_ID` lets the AFTER run of `er_guard.sh` point this same instrument at a
@@ -542,8 +543,9 @@ async function settleOnly(arenaId: bigint): Promise<void> {
   const treasury = await loadTreasury();
   const { arena, boss, players } = await matchPdas(PROGRAM_ID, arenaId);
   const { rpc: er } = await erConnection();
+  const crankTaskId = await readCrankTaskId(er, arena);
   const sig = await sendInstructions(er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players, crankTaskId }),
   ]);
   await confirmEr(er, sig, 'settle', 40_000);
   log('settle_only', { arenaId: arenaId.toString(), signature: sig });
@@ -664,7 +666,7 @@ async function main(): Promise<void> {
 
   async function armTheMatch(): Promise<void> {
     const startSig = await sendInstructions(match.er, treasury, [
-      startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+      await startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
     ]);
     await confirmEr(match.er, startSig, 'start_match');
     log('start_match', { signature: startSig, mode: MODE });
@@ -1156,7 +1158,7 @@ async function main(): Promise<void> {
   });
 
   const settleSig = await sendInstructions(match.er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   await confirmEr(match.er, settleSig, 'settle', 40_000);
   log('settled', { signature: settleSig, arenaId: arenaId.toString() });

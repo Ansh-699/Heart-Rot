@@ -193,7 +193,6 @@ const fn decode_base58_address(text: &str) -> [u8; 32] {
 const INIT_ARENA_DATA_LEN: usize = 8 + 2 + 32 + 32;
 
 /// Extra seed prefixes used only as hash domains (see [`derive_hash`]).
-const DOMAIN_CRANK: &[u8] = b"crank";
 const DOMAIN_AFFIX: &[u8] = b"affix";
 
 /// Derivation seeds plus the bump. No PDA in this program uses more than two seeds.
@@ -318,7 +317,7 @@ const ACCOUNT_STORAGE_OVERHEAD: u64 = 128;
 ///
 /// Taking the max of both rates is exempt under whichever is stricter, so this is correct
 /// on any cluster including localnet and mainnet, where the two rates coincide.
-fn er_clonable_rent(space: usize) -> Result<u64, ProgramError> {
+pub(super) fn er_clonable_rent(space: usize) -> Result<u64, ProgramError> {
     let cluster = Rent::get()?.try_minimum_balance(space)?;
     let er_default = (ACCOUNT_STORAGE_OVERHEAD + space as u64)
         .checked_mul(DEFAULT_RENT_PER_BYTE_YEAR)
@@ -577,22 +576,6 @@ pub fn init_arena(
         // redundant copy. The check is the guarantee; this is the transcription.
         state.crank_authority = crank_authority;
         state.validator_identity = validator_identity;
-
-        // Validator-global namespace: a colliding `task_id` fails *silently*, after the
-        // scheduling CPI has already returned Ok, recorded only to a validator-local table
-        // we cannot read. Deriving it here rather than accepting it as an argument is what
-        // makes "wide and random" structural instead of a promise the caller keeps. Sign
-        // bit cleared and floored at 1, because the crank arguments are i64 and 0 is not a
-        // usable id.
-        let task_hash = derive_hash(
-            program_id,
-            DOMAIN_CRANK,
-            &arena_key,
-            &arena_id.to_le_bytes()[..],
-        );
-        let mut task_head = [0u8; 8];
-        task_head.copy_from_slice(&task_hash[..8]);
-        state.crank_task_id = (i64::from_le_bytes(task_head) & i64::MAX).max(1);
 
         // v1 affixes are deterministic. A VRF callback overwrites this field in v1.1 and
         // nothing else about the design changes; there is no token and no economy, so

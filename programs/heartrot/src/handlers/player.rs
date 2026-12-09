@@ -722,6 +722,8 @@ fn assert_playable(phase: u8) -> Result<(), ProgramError> {
 // join
 // ---------------------------------------------------------------------------
 
+type JoinArgs = (u8, u8, u8, [u8; 32], [u8; 32]);
+
 /// Tag 4's argument block, parsed and validated as bytes.
 ///
 /// Pure, so the frozen ABI is testable without the three `AccountView`s `join` needs — and
@@ -739,7 +741,7 @@ fn assert_playable(phase: u8) -> Result<(), ProgramError> {
 /// client sending a class the program has never heard of would be answered `Ok` and go on
 /// rendering a weapon nobody else can see. Refusing at the wire is what makes the two
 /// paths agree.
-fn parse_join(data: &[u8]) -> Result<(u8, u8, u8, [u8; 32], [u8; 32]), ProgramError> {
+fn parse_join(data: &[u8]) -> Result<JoinArgs, ProgramError> {
     if data.len() != JOIN_DATA_LEN {
         return Err(ProgramError::InvalidInstructionData);
     }

@@ -8,6 +8,8 @@ A pixel-art co-op dungeon raid on Solana devnet. Up to 20 archers share one aren
 
 ## Play
 
+[Play Heartrot on Solana devnet](https://heartrot.ansht.workers.dev/)
+
 Select **Enter raid**, choose a marker, then play as a guest or sign in with a wallet. Both paths create a session key for gameplay. Walk north to the three difficulty gates, east to the keep, west to the secret chamber or down the south stair to the archery range.
 
 | Action | Keyboard |
@@ -19,11 +21,11 @@ Select **Enter raid**, choose a marker, then play as a guest or sign in with a w
 | Cast Heartburst at full charge | Q |
 | Inspect your signed transactions | Backtick, then select a signature |
 
-The original charged beam, movement and bow shots work with the existing raid program. In an arena running the upgraded rules, consecutive hits and well-timed dodges charge Heartburst. Its shockwave damages nearby boss parts, clears nearby projectiles and can finish the exposed core. Breaking boss parts unlocks blessings for contributing players. Fletching raises arrow damage, Vitality raises health and Resonance strengthens the next bursts. The HUD reads these values from each player's seat. When a shot lands, the damage number comes from the change in that archer’s recorded damage. Both players see the boss shed the same broken parts. Upgrading the public program and frontend is a separate release.
+The original charged beam, movement and bow shots work with the existing raid program. In an arena running the upgraded rules, consecutive hits and well-timed dodges charge Heartburst. Its shockwave damages nearby boss parts, clears nearby projectiles and can finish the exposed core. Breaking boss parts unlocks blessings for contributing players. Fletching raises arrow damage, Vitality raises health and Resonance strengthens the next bursts. The HUD reads these values from each player's seat. When a shot lands, the damage number comes from the change in that archer’s recorded damage. Both players see the boss shed the same broken parts.
 
 ## What goes on chain
 
-The Pinocchio program owns the arena, the boss and a roster of up to 20 seats. The Worker creates and delegates them to a MagicBlock Ephemeral Rollup. A scheduled `boss_tick` advances the fight every 100 ms. The browser signs movement, shots, gates and combat actions with a session key and submits them directly to the rollup. It predicts motion between account updates and renders animation at the display's refresh rate.
+The Pinocchio program owns the arena, the boss and a roster of up to 20 seats. The Worker creates and delegates them to a MagicBlock Ephemeral Rollup. MagicBlock Hydra schedules the boss tick at a target interval of 100 ms. The program checks that the tick came from the scheduler assigned to that arena. The browser signs movement, shots, gates and combat actions with a session key and submits them directly to the rollup. It predicts motion between account updates and renders animation at the display's refresh rate.
 
 At settlement, the program cancels the crank and commits all three accounts back to Solana devnet. The Worker waits for the accounts to return before writing the result to the leaderboard. Session keys, sound and graphical effects live in the browser. The underlying design and rules are documented in [the architecture](docs/architecture/01-architecture.md) and [the game design spec](docs/architecture/00-game-design-spec.md).
 
@@ -36,10 +38,9 @@ These came out of research and are not negotiable at the code level:
    ceiling on *all* accounts. Hence ~4 fat accounts, not many small ones.
 2. **No address lookup tables.** The ER rejects v0 transactions carrying them, with no
    feature flag. There is no escape hatch from constraint 1.
-3. **A crank gets 400,000 CU, carries no writable signer, and cannot re-arm itself.**
-   Iterations are scheduled for the whole match up front, `task_id` is a wide random `i64`
-   (the namespace is validator-global and collisions fail *silently*), and `boss_tick` must
-   return `Ok` on every unexpected state — ten consecutive errors kill the match permanently.
+3. **Each raid has one authenticated boss clock.** Each arena sponsors its own Hydra crank and
+   verifies its address before advancing the fight. Settlement closes the crank and
+   returns the rent to the arena.
 4. **ER fees are zero, so fees rate-limit nothing.** Any keypair can flood the ER for free.
    Rate limiting lives in the program as tick counters, and Pinocchio validates nothing
    automatically — every owner, signer, PDA and discriminator check is hand-written.

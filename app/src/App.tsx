@@ -75,7 +75,7 @@ import { available, raidLoadout, type RaidIntent } from './input/raid-abilities'
 import { recordReceipt, recordSend, recordSignature } from './net/metrics';
 import DevPanel from './ui/DevPanel';
 import { createPredictor, type Predictor } from './net/predict';
-import { subscribeMatch, type MatchSubscription } from './net/subscribe';
+import { sessionWsUrl, subscribeMatch, type MatchSubscription } from './net/subscribe';
 import { chargeLocal } from './render/Knight';
 import { Passage } from './render/Passage';
 import { knockDir, rangeAim } from './render/SideRooms';
@@ -1081,7 +1081,7 @@ function useMatchLink(onFeedDrop: () => void): Link {
         }, SEAT_SEEN_MS);
         subscription = subscribeMatch({
           rpc: er,
-          wsUrl: match.routerEndpoint.replace(/^http/, 'ws'),
+          wsUrl: sessionWsUrl(match.erEndpoint, match.routerEndpoint),
           ...accounts,
           owner: addr(match.programId),
           onArena: (arena, tickAt) => {

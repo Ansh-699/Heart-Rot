@@ -4,6 +4,13 @@
 **Status:** Build document. Supersedes the on-chain and backend sections of `00-game-design-spec.md`.
 **Target:** Solana devnet + MagicBlock Ephemeral Rollup (`devnet-as`)
 
+**December 2026 scheduler update.** New raids on MagicBlock v2.1 use the delegated arena PDA
+to pay the rent for its Hydra crank. The scheduled instruction receives the instructions
+sysvar and verifies the arena's crank before updating game state. Settlement closes
+the crank and returns the rent to the arena. The configured devnet validator reports 10 ms per slot, so the raid's
+100 ms tick spans ten slots. The `ScheduleTask` and crank-signer examples below document
+the September protocol. [Active scheduler implementation](../../programs/heartrot/src/handlers/settle.rs)
+
 Every claim below cites the research doc it came from, e.g. `[bolt-core.md]`. Sections
 where research confidence was low are marked **UNVERIFIED** and carry the experiment
 that settles them.
@@ -164,8 +171,8 @@ Three RPC surfaces, and conflating them is the most common failure mode
 | Surface | URL | Used for |
 |---|---|---|
 | Base layer | dedicated provider RPC (**not** `api.devnet.solana.com`) | init, delegate, undelegate, leaderboard write |
-| Magic Router | `https://devnet-router.magicblock.app/` | `getRoutes`, `getDelegationStatus`, `getBlockhashForAccounts`, and the **client's WebSocket** |
-| ER validator | `https://devnet-as.magicblock.app/` | every gameplay transaction |
+| Magic Router | `https://devnet-router.magicblock.app/` | `getRoutes`, `getDelegationStatus`, `getBlockhashForAccounts` |
+| ER validator | `https://devnet-as.magicblock.app/` | gameplay transactions, account snapshots and live subscriptions |
 
 > **Trap:** plain `getLatestBlockhash` on the router returns an **ER** blockhash (verified
 > live: height 563,474,661). Using the router as a drop-in `Connection` for a base-layer
@@ -948,18 +955,11 @@ The boss SVG must be **inline** in the document, not `<img src=…>` — an `<im
 
 ### 6.2 State subscription
 
-Subscribe to **21 accounts** — `Arena` + 20 `Player` — over the **router** WebSocket.
-
-Router versus direct-ER, raced on the same delegated account for 25 s across 488 matched
-slots: delta p50 **−4 ms**, p90 0 ms, max 20 ms; setup 595 ms direct vs 665 ms router. The
-router adds effectively nothing and transparently proxies to the correct ER, which survives
-re-delegation and removes fqdn resolution from the client. `[realtime-sync.md]`
-`[er-connections.md]`
-
-> This contradicts `er-connections.md` §10's "~840 ms extra on first-notification latency"
-> for the router. It does not reproduce. Both docs recommend the router anyway, so no
-> decision changes, but the 840 ms figure must not enter any latency budget.
-> `[realtime-sync.md]`
+Subscribe to `Arena`, `Boss` and `Players` on the validator assigned by
+`/api/session/init`. All 20 raiders share the `Players` account. The public devnet
+router acknowledged subscriptions during a raid but delivered no updates across
+17 signed moves. The assigned ER delivered them. A self-hosted router may provide
+a separate PubSub endpoint.
 
 Mechanics, all empirical — **zero of MagicBlock's 215 doc pages mention `Subscribe`**
 `[realtime-sync.md]`:
@@ -1181,7 +1181,7 @@ Cold visitor to leaderboard.
 | 6 | Worker | Finds the open arena, allocates a free seat from `seat_occupied` | base RPC | — | — |
 | 7 | Worker | `claim_seat(seat, session_pubkey, identity, skin_id)` | **ER** | treasury (read-only signer) | nothing — ER fees are 0 |
 | 8 | Worker | Returns seat, all 21 PDAs, `erEndpoint`, `validatorIdentity`, `tickMs` | — | — | — |
-| 9 | Browser | Opens one **router** WebSocket; `accountSubscribe` on all 21 with `encoding:'base64'`; **`getMultipleAccounts` snapshot on `open`** | router | — | — |
+| 9 | Browser | Opens the assigned ER WebSocket; `accountSubscribe` on all three game accounts with `encoding:'base64'`; **`getMultipleAccounts` snapshot on `open`** | ER | — | — |
 | 10 | Browser | Character select, only while no marker is on file (`skinChosen`) — every later seat goes loader → lobby with no select. Player walks around; `move` transactions go browser → ER directly | ER | session key | nothing |
 | 11 | Browser | Enough players stand on the gate. First client to see the threshold calls `POST /api/match/start` | Worker | — | — |
 | 12 | Worker | `init_arena` (1,216 B) | base | treasury | ~0.00935 SOL rent |

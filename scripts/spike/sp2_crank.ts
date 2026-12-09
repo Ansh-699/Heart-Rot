@@ -28,6 +28,7 @@
  *   node <tmp>/sp2.mjs --out <tmp>/sp2.jsonl
  */
 
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { appendFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -53,11 +54,14 @@ import {
 
 import {
   DEVNET_AS_IDENTITY,
+  HYDRA_PROGRAM_ID,
+  MAGIC_RENT_VAULT_ID,
   MAX_SEATS,
   PHASE_FIGHTING,
   ZONE_ARENA,
   assertErIdentity,
   claimSeat,
+  commitAndUndelegate,
   confirmSignature,
   connectMatch,
   createRpc,
@@ -77,6 +81,7 @@ import {
   type HeartrotRpc,
   type MatchConnections,
 } from '@heartrot/client';
+import { readCrankTaskId } from './read-crank-task-id';
 
 // ---------------------------------------------------------------------------
 // Constants that mirror the program. Read, never invented.
@@ -523,7 +528,30 @@ async function watchTicks(
  * a seat that cannot walk to the gate never enters the arena and the loaded phase would
  * silently measure an empty tick.
  */
-function selfTest(): void {
+async function selfTest(): Promise<void> {
+  // Fixed Solana CLI vector for Hydra seeds ["crank", arena, arena].
+  const arena = 'SysvarC1ock11111111111111111111111111111111' as Address;
+  const match = { programId: PROGRAM_ID, payer: DEVNET_AS_IDENTITY, arena, boss: PROGRAM_ID, players: PROGRAM_ID };
+  const suffix = [
+    { address: '6KtZ4yS3g6EGcTURADNqMxuWGjaPXKdDUxSH7o2vpDu8', role: AccountRole.WRITABLE },
+    { address: MAGIC_RENT_VAULT_ID, role: AccountRole.WRITABLE },
+    { address: HYDRA_PROGRAM_ID, role: AccountRole.READONLY },
+  ];
+  const start = await startMatch(match);
+  assert.equal(start.accounts.length, 8);
+  assert.deepEqual(start.accounts[0], { address: match.payer, role: AccountRole.READONLY_SIGNER });
+  assert.deepEqual(start.accounts.slice(5), suffix);
+  for (const finish of [settle, commitAndUndelegate]) {
+    const hydra = await finish({ ...match, crankTaskId: -1n });
+    assert.equal(hydra.accounts.length, 9);
+    assert.deepEqual(hydra.accounts[0], start.accounts[0]);
+    assert.deepEqual(hydra.accounts.slice(6), suffix);
+    for (const crankTaskId of [0n, 123n]) {
+      const legacy = await finish({ ...match, crankTaskId });
+      assert.deepEqual(legacy.accounts, hydra.accounts.slice(0, 6));
+    }
+  }
+
   for (let seat = 0; seat < MAX_SEATS; seat += 1) {
     let x = Math.min(
       Math.max(LOBBY_ENTRANCE[0] + (seat - MAX_SEATS / 2) * LOBBY_SPACING, 0),
@@ -562,8 +590,9 @@ async function settleOnly(arenaId: bigint): Promise<void> {
   if (route === undefined) throw new Error('no route for devnet-as');
   const er = createRpc(route.fqdn);
   const before = await readArena(er, arena);
+  const crankTaskId = await readCrankTaskId(er, arena);
   const sig = await sendInstructions(er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players, crankTaskId }),
   ]);
   await confirmEr(er, sig, 'settle', 40_000);
   log('settle_only', { arenaId: arenaId.toString(), arena, signature: sig, before });
@@ -571,7 +600,7 @@ async function settleOnly(arenaId: bigint): Promise<void> {
 
 async function main(): Promise<void> {
   if (process.argv.includes('--self-test')) {
-    selfTest();
+    await selfTest();
     return;
   }
   const settleIndex = process.argv.indexOf('--settle-only');
@@ -667,7 +696,7 @@ async function main(): Promise<void> {
 
   // ---- 2. arm the crank ---------------------------------------------------
   const startSig = await sendInstructions(match.er, treasury, [
-    startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   await confirmEr(match.er, startSig, 'start_match');
   const armed = await readArena(match.er, arena);
@@ -820,7 +849,7 @@ async function main(): Promise<void> {
   // ---- 6. settle: cancel the task -----------------------------------------
   const beforeSettle = await readArena(match.er, arena);
   const settleSig = await sendInstructions(match.er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   await confirmEr(match.er, settleSig, 'settle', 40_000);
   log('settle', { signature: settleSig, before: beforeSettle });

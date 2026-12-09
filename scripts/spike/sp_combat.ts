@@ -728,7 +728,7 @@ async function main(): Promise<void> {
   await send(
     er,
     treasury,
-    [startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players })],
+    [await startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players })],
     'start_match',
   );
   const tFightStart = now();
@@ -988,7 +988,7 @@ async function main(): Promise<void> {
   say('\n[8] settle');
   const throwaway = await generateKeyPairSigner();
   const settleIx = withSigners(
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
     [treasury],
   );
   for (let attempt = 1; ; attempt++) {

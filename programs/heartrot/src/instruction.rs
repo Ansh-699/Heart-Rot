@@ -64,16 +64,16 @@
 //! | 0 | `InitLeaderboard` | `init::init_leaderboard` | base | 0 B | 3 | payer (anyone) |
 //! | 1 | `InitArena` | `init::init_arena` | base | 74 B | 5 | `init::TREASURY` |
 //! | 2 | `Delegate` | `delegation::process_delegate` | base | 0 B | 16 exact | `Arena.crank_authority` |
-//! | 3 | `BeginMuster` | `settle::begin_muster` | ER | 0 B | 5 | `Arena.crank_authority` |
+//! | 3 | `BeginMuster` | `settle::begin_muster` | ER | 0 B | 8 | `Arena.crank_authority` |
 //! | 4 | `ClaimSeat` | `player::join` | ER | 67 B | 3 | `Arena.crank_authority` |
 //! | 5 | `EnterGate` | `player::enter_gate` | ER | 1 B | 3 | `slots[seat].session_pubkey` |
 //! | 6 | `Move` | `player::move_player` | ER | 5 B | 3 | `slots[seat].session_pubkey` |
 //! | 7 | `Shoot` | `shoot::process` | ER | 4 B | 4 | `slots[seat].session_pubkey` |
-//! | 8 | `BossTick` | `tick::process` | ER | 0 B | 4 | crank signer PDA (read-only) |
-//! | 9 | `Settle` | `settle::settle` | ER | 0 B | 6 | `Arena.crank_authority` |
+//! | 8 | `BossTick` | `tick::process` | ER | 0 B | 4 | Hydra Trigger or legacy crank signer |
+//! | 9 | `Settle` | `settle::settle` | ER | 0 B | 6 legacy / 9 Hydra | `Arena.crank_authority` |
 //! | 10 | `WriteLeaderboard` | `settle::write_leaderboard` | base | 0 B | 4 | `init::TREASURY` |
 //! | 11 | `Commit` | `delegation::process_commit` | ER | 0 B | 6 exact | `Arena.crank_authority` |
-//! | 12 | `CommitAndUndelegate` | `delegation::process_commit_and_undelegate` | ER | 0 B | 6 exact | `Arena.crank_authority` |
+//! | 12 | `CommitAndUndelegate` | `delegation::process_commit_and_undelegate` | ER | 0 or 1 B | 6 unarmed/legacy / 9 Hydra | `Arena.crank_authority` |
 //! | 13 | `RequestRoll` | `roll::request_roll` | ER | 1 B | 8 | `slots[seat].session_pubkey` |
 //! | 14 | `ConsumeRoll` | `roll::consume_roll` | ER | 34 B | 2 | scoped VRF identity PDA (read-only) |
 //! | 15 | `NextIncarnation` | `init::next_incarnation` | base | 0 B | 5 | `init::TREASURY` |
@@ -145,6 +145,9 @@
 //! | 14 | players delegation record | `w` | |
 //! | 15 | players delegation metadata | `w` | |
 //!
+//! Before delegating, the treasury funds any shortfall between the arena's current
+//! balance and its ER rent floor plus the refundable Hydra task deposit.
+//!
 //! The client must also raise the compute budget: three delegations are ~12 CPIs and up
 //! to 1,924 bytes copied per account, which does not fit the default 200,000 CU.
 //!
@@ -153,16 +156,18 @@
 //! Args: none (`ZERO_ARG_TAGS`). Sent to the **ER**, after tag 2 has confirmed:
 //! `Magic11111…` is a runtime builtin, so a base-layer CPI to it cannot resolve.
 //!
-//! The tag, the ABI and all five accounts are **unchanged** — only the semantics moved.
-//! It used to flip straight to `Fighting`; it now opens the muster window.
+//! The original five accounts retain their positions. The final three create the Hydra task.
 //!
 //! | # | Account | Flags | |
 //! |---|---|---|---|
-//! | 0 | payer | `w s` | must equal `Arena.crank_authority`; becomes the crank task authority, so it is the only key that can ever cancel the task |
+//! | 0 | payer | `s` | treasury authorized to open the muster. The delegated arena sponsors its task |
 //! | 1 | arena | `w` | frozen into the crank row |
 //! | 2 | boss | `w` | frozen into the crank row |
 //! | 3 | players | `w` | frozen into the crank row; **also read**, for the raider check below |
 //! | 4 | magic program | `r` | `Magic11111111111111111111111111111111111111` |
+//! | 5 | crank | `w` | PDA `["crank", arena, arena]` under the ephemeral Hydra program |
+//! | 6 | vault | `w` | `MagicVau1t999999999999999999999999999999999` |
+//! | 7 | Hydra program | `r` | `eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf` |
 //!
 //! This flips `phase` to `Mustering`, stamps `fight_at_tick = tick + MUSTER_TICKS`, and
 //! schedules the tag 8 crank in the same instruction, because neither half is useful
@@ -302,15 +307,11 @@
 //! | 0 | arena | `w` | clock, bullet pool, phase |
 //! | 1 | boss | `w` | timer, aggro, vent |
 //! | 2 | players | `w` | health, deaths |
-//! | 3 | crank signer | `r s` | **read-only signer**, PDA `["crank-executor", Arena.crank_authority]` under `Crank11111111111111111111111111111111111111` |
+//! | 3 | tick proof | `r` | instructions sysvar for Hydra. A legacy positive task ID uses its frozen read-only signer PDA |
 //!
-//! No client ever builds this. `begin_muster` freezes the four metas and the single data
-//! byte into the validator's crank row and the row is replayed every `state::TICK_MS`
-//! (100 ms — the row was written when that was 400); a crank may
-//! carry no writable signer and cannot re-arm itself, so the shape is immutable for the
-//! life of the match. Every rejection inside the handler is `Ok(())`, never `Err`: ten
-//! consecutive failures delete the task permanently, seconds into the match at a 100 ms
-//! period rather than the ~26 s that number was measured at when the tick was 400 ms.
+//! Hydra verifies the full stored instruction template. The handler then authenticates
+//! the preceding Trigger against the arena- and sponsor-specific task PDA. A direct
+//! tag 8 cannot advance a Hydra arena.
 //!
 //! # Tag 9 — `Settle`, ER
 //!
@@ -318,14 +319,17 @@
 //!
 //! | # | Account | Flags | |
 //! |---|---|---|---|
-//! | 0 | payer | `r s` | must equal `Arena.crank_authority`. **Read-only on purpose**: the ER rejects writable non-delegated accounts, so the treasury signs read-only and a throwaway keypair pays the (zero) fee |
+//! | 0 | payer | `s` | treasury authorized to settle the raid |
 //! | 1 | arena | `w` | committed; also stands in as the crank cancel's `task_context` |
 //! | 2 | boss | `w` | committed |
 //! | 3 | players | `w` | committed |
 //! | 4 | magic context | `w` | `MagicContext1111111111111111111111111111111` |
 //! | 5 | magic program | `r` | `Magic11111111111111111111111111111111111111` |
+//! | 6 | crank | `w` | PDA `["crank", arena, arena]` under the ephemeral Hydra program |
+//! | 7 | vault | `w` | `MagicVau1t999999999999999999999999999999999` |
+//! | 8 | Hydra program | `r` | `eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf` |
 //!
-//! Sets `phase = Settled`, cancels the tag 8 crank, then commits and undelegates all
+//! Legacy tasks use accounts 0–5. This sets `phase = Settled`, cancels the tag 8 crank, then commits and undelegates all
 //! three. Rejects a `Lobby` arena — it was never delegated with players in it and has
 //! nothing to record.
 //!
@@ -351,7 +355,9 @@
 //!
 //! # Tags 11 and 12 — `Commit`, `CommitAndUndelegate`, ER, operator-only
 //!
-//! Args: none (`ZERO_ARG_TAGS`). **Exactly 6 accounts**, no `..` in either pattern.
+//! Tag 11 takes no arguments and exactly six accounts. Tag 12 accepts an optional byte
+//! equal to 1 to require an empty lobby at execution. An armed Hydra match also needs
+//! the crank, vault and Hydra program accounts used by tag 9.
 //! Note the order is **not** tag 9's — the two magic accounts come second and third.
 //!
 //! | # | Account | Flags | |
@@ -359,14 +365,14 @@
 //! | 0 | payer | `s` | must equal `Arena.crank_authority` — ER fees are zero, so this check *is* the rate limit on the ten-commit quota |
 //! | 1 | magic context | `w` | `MagicContext1111111111111111111111111111111` |
 //! | 2 | magic program | `r` | `Magic11111111111111111111111111111111111111` |
-//! | 3 | arena | `w` | tag 12 sets `phase = Settled` and rejects a second run |
+//! | 3 | arena | `w` | tag 12 preserves the lobby or sets `phase = Settled` |
 //! | 4 | boss | `w` | |
 //! | 5 | players | `w` | |
 //!
 //! Tag 11 is a mid-match snapshot and **spends the commit quota** — ten per account
 //! before `0xA0000000` locks them out until re-delegation, and settle needs one. Tag 12
-//! requires the tag 8 crank to be cancelled first, or it keeps firing into accounts that
-//! no longer live on the ER.
+//! cancels an armed Hydra task before returning the committee. An active legacy task
+//! must already be cancelled when using tag 12.
 //!
 //! # Tag 13 — `RequestRoll`, ER
 //!

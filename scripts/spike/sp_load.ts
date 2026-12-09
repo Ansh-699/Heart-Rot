@@ -109,6 +109,7 @@ import {
   type HeartrotRpc,
   type MatchConnections,
 } from '@heartrot/client';
+import { readCrankTaskId } from './read-crank-task-id';
 
 // ---------------------------------------------------------------------------
 // Constants mirrored from the program. Read, never invented.
@@ -1087,8 +1088,9 @@ async function settleOnly(arenaId: bigint): Promise<void> {
   const route = (await getRoutes()).find((r) => r.identity === DEVNET_AS_IDENTITY);
   if (route === undefined) throw new Error('no route for devnet-as');
   const er = createRpc(route.fqdn);
+  const crankTaskId = await readCrankTaskId(er, arena);
   const sig = await sendInstructions(er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players, crankTaskId }),
   ]);
   await confirmEr(er, sig, 'settle', 40_000);
   log('settle_only', { arenaId: arenaId.toString(), arena, signature: sig });
@@ -1177,7 +1179,7 @@ async function main(): Promise<void> {
   const logs = watchLogs(match.erFqdn.replace(/^https/, 'wss'), arena, crankCu);
 
   const startSig = await sendInstructions(match.er, treasury, [
-    startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   await confirmEr(match.er, startSig, 'start_match');
   const armed = await readArena(match.er, arena);
@@ -1545,7 +1547,7 @@ async function main(): Promise<void> {
   const before = await readArena(match.er, arena);
   try {
     const settleSig = await sendInstructions(match.er, treasury, [
-      settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+      await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
     ]);
     await confirmEr(match.er, settleSig, 'settle', 40_000);
     log('settle', {

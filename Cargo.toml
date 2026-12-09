@@ -10,7 +10,7 @@ repository = "https://github.com/Ansh-699/pixel-art"
 
 # Every version below was read off crates.io on 2026-09-01, not guessed.
 #
-# The feature list on `pinocchio` is copied from what `ephemeral-rollups-pinocchio` 0.17.0
+# The feature list on `pinocchio` is copied from what `ephemeral-rollups-pinocchio` 0.20.1
 # itself requests (`cpi`, `alloc`, `account-resize`, `copy`, `default-features = false`).
 # Declaring the same set here keeps one unified `pinocchio` in the tree instead of two
 # feature-split copies. `sha2` is added on top because it is what backs
@@ -25,7 +25,8 @@ pinocchio = { version = "0.11.2", default-features = false, features = [
     "sha2",
 ] }
 pinocchio-system = { version = "0.6.1", default-features = false }
-ephemeral-rollups-pinocchio = "0.17.0"
+ephemeral-rollups-pinocchio = "0.20.1"
+hydra-api = { version = "0.2.2", default-features = false, features = ["ephemeral"] }
 bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
 
 # `pinocchio-pubkey` is deliberately absent. 0.3.0 (its latest, 2025-07-24) requires

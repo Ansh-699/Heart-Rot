@@ -114,7 +114,12 @@ for (let step = 0; step < COUNT; step++) {
     continue;
   }
 
-  const ix = commitAndUndelegate({ programId: PROGRAM, payer: treasury.address, ...pdas });
+  const ix = await commitAndUndelegate({
+    programId: PROGRAM,
+    payer: treasury.address,
+    crankTaskId: state.crankTaskId,
+    ...pdas,
+  });
   try {
     const sig = await sendInstructions(createRpc(status.fqdn as string) as never, treasury as never, [ix]);
     console.log(`${arenaId}  ${name} -> reaped  ${sig}`);

@@ -24,13 +24,19 @@ export const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111' as Address;
 /** MagicBlock delegation program. Owns a delegated account on the *base* layer. */
 export const DELEGATION_PROGRAM_ID = 'DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh' as Address;
 
-/** Magic program: commit, undelegate and crank scheduling all CPI into it from the ER. */
+/** Magic program for ER commits, undelegation and rent transfers. */
 export const MAGIC_PROGRAM_ID = 'Magic11111111111111111111111111111111111111' as Address;
 
 /** The ER's commit scratch account. Writable on every commit / undelegate. */
 export const MAGIC_CONTEXT_ID = 'MagicContext1111111111111111111111111111111' as Address;
 
-/** Owns the crank signer PDA that is the only permitted signer of `boss_tick`. */
+/** Magic account rent vault used by the ephemeral Hydra program. */
+export const MAGIC_RENT_VAULT_ID = 'MagicVau1t999999999999999999999999999999999' as Address;
+
+/** Hydra's ephemeral program on the assigned rollup. */
+export const HYDRA_PROGRAM_ID = 'eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf' as Address;
+
+/** Owns the signer PDA for legacy scheduled ticks. */
 export const CRANK_PROGRAM_ID = 'Crank11111111111111111111111111111111111111' as Address;
 
 /** `devnet-as`, Singapore. The one validator every HEARTROT match delegates to (D13). */
@@ -141,10 +147,18 @@ export async function matchPdas(
 // Foreign-program PDAs
 // ---------------------------------------------------------------------------
 
+/** The delegated arena sponsors its own Hydra crank and provides its scheduling seed. */
+export async function hydraCrankPda(arena: Address): Promise<Address> {
+  const [pda] = await getProgramDerivedAddress({
+    programAddress: HYDRA_PROGRAM_ID,
+    seeds: ['crank', addresses.encode(arena), addresses.encode(arena)],
+  });
+  return pda;
+}
+
 /**
  * `[b"crank-executor", crank_authority]` under the **crank program**, not ours.
- * This is the only key `boss_tick` accepts as its signer, and the client needs it to
- * predict the crank's frozen account list.
+ * Legacy scheduled ticks use this signer.
  */
 export async function crankSignerPda(crankAuthority: Address): Promise<Address> {
   const [pda] = await getProgramDerivedAddress({

@@ -6,22 +6,10 @@
  * `Subscribe`** — and each rule is here because breaking it fails silently rather than
  * loudly (`realtime-sync.md`, `01-architecture.md` §6.2):
  *
- * - **The router's WS, not the pinned ER's.** This bullet used to argue the opposite of
- *   the code below it, on a race that put the router at +26.8 ms p50 with the ER first on
- *   96% of frames. Three fresh runs, 2026-09-05, both sockets open at once on the same
- *   accounts so every sample is one write observed twice: the router costs **at most
- *   ~6 ms p50**, and it removes a tail where roughly **one update in ten reached this ISP
- *   1-3 s late**. Six milliseconds of median to delete a multi-second tail is not a trade
- *   worth thinking about. The address-family reading behind the old number, and the
- *   per-family latencies, are in `resolveWsUrl`; `wsUrl` still overrides everything.
- *
- *   The router supports **only** `accountSubscribe` and `signatureSubscribe`;
- *   `programSubscribe`, `logsSubscribe` and `slotSubscribe` are all `-32601`, so a client
- *   that assumes pubsub parity gets nothing and no error. The ER serves all of them.
- *
- *   The router also follows a mid-match re-delegation to another validator, which a pinned
- *   socket cannot. The snapshot is still pinned to `rpc`, so the two halves would describe
- *   different worlds if that ever happened; the tick watchdog below is the backstop.
+ * - **Subscribe on the session's assigned ER.** The public devnet router acknowledged
+ *   three subscriptions but delivered no account updates across 17 signed moves. The
+ *   assigned validator streamed those writes. Self-hosted sessions can provide a
+ *   separate PubSub endpoint.
  * - **Snapshot when the frames stop, not when the tick goes stale.** The crank does not
  *   miss ticks (761 of 761 over one run), but the socket carrying them withholds 0.3-2.5 s
  *   at a time while plain HTTP RPC to the same ER answers in ~90 ms throughout — every
@@ -43,14 +31,13 @@
  *   reconnect outage is 1,681 ms — four missed crank ticks, and in a bullet-hell fight
  *   that is a death and a visible teleport.
  *
- * Only three accounts are subscribed (D3: `Arena`, `Boss`, `Players`), not the 21 that
- * `01-architecture.md` §6.2 still says — the layout contract packs all twenty seats into
- * one account. Nothing static is subscribed at all.
+ * The three subscriptions cover the whole raid. All twenty seats share `Players`.
  */
 
 import {
   PHASE_FIGHTING,
   PHASE_MUSTERING,
+  ROUTER_ENDPOINT,
   decodeArena,
   decodeBoss,
   decodePlayers,
@@ -66,11 +53,17 @@ import {
  */
 type AccountAddress = Parameters<HeartrotRpc['getAccountInfo']>[0];
 
-/** The Magic Router's WebSocket. Same host as `ROUTER_ENDPOINT`, `wss` scheme. */
 /** Frames further than this from the snapshot's slot are another chain's: ~5.8 days of rollup slots. */
 const SLOT_DOMAIN = 10_000_000;
 
-export const ROUTER_WS_ENDPOINT = 'wss://devnet-router.magicblock.app/';
+/** Standalone router probes can request the public router explicitly. */
+export const ROUTER_WS_ENDPOINT = ROUTER_ENDPOINT.replace(/^http/, 'ws');
+
+/** The hosted public router handles discovery. A custom router can also proxy PubSub. */
+export function sessionWsUrl(erEndpoint: string, routerEndpoint: string): string {
+  const hostedRouter = new URL(routerEndpoint).origin === new URL(ROUTER_ENDPOINT).origin;
+  return (hostedRouter ? erEndpoint : routerEndpoint).replace(/^http/, 'ws');
+}
 
 /**
  * Soft stall: about seven missed crank ticks. Could be a socket stall, a wrong-ER
@@ -98,8 +91,8 @@ const RESNAPSHOT_MIN_GAP_MS = 2_000;
 
 /**
  * Socket stall, not crank stall: no frame of any kind applied for this long while the
- * crank is armed. The crank writes `Arena` every 100 ms (one tick, two ER slots) and the
- * router repeats each notification, so a healthy feed applies a frame about every tick.
+ * crank is armed. The crank writes `Arena` once per tick, targeting 100 ms, so a
+ * healthy feed sees an account update about every tick.
  * 300 ms is three missed ticks — inside the shortest stall measured (0.3 s) and clear of
  * ordinary delivery jitter, which never reached 200 ms over 761 ticks.
  */
@@ -246,8 +239,7 @@ export function frameIsStale(slot: number, known: number): boolean {
  * the reconnect loop — a socket that closes on its own is always retried.
  */
 export function subscribeMatch(cfg: MatchSubscriptionConfig): MatchSubscription {
-  /** Resolved once and reused across reconnects; a failed resolution is not cached. */
-  let wsUrl = cfg.wsUrl ?? null;
+  const wsUrl = cfg.wsUrl ?? ROUTER_WS_ENDPOINT;
   const addresses: Record<AccountKind, AccountAddress> = {
     arena: cfg.arena,
     boss: cfg.boss,
@@ -456,35 +448,10 @@ export function subscribeMatch(cfg: MatchSubscriptionConfig): MatchSubscription 
     deliverEncoded(kind, encoded);
   }
 
-  /**
-   * The router, unless a caller explicitly overrides it.
-   *
-   * Bypassing the proxy to subscribe on the ER's own websocket sounds obviously faster and
-   * measured ZERO — three times, paired per seq across 1,848 writes, with the router 1-5 ms
-   * AHEAD at the median and winning 73-87% of individual writes. The reason is in the DNS:
-   *
-   *   devnet-router.magicblock.app   IPv4 29.6 ms   IPv6 190.1 ms   (Cloudflare anycast)
-   *   devnet-as.magicblock.app       IPv4 132.7 ms  IPv6 138.9 ms   (one box, Singapore)
-   *
-   * The router is an edge 30 ms away that proxies; the ER is an origin 133 ms away. Trading
-   * the first for the second loses. An earlier measurement claiming a 32-40 ms router
-   * penalty had resolved the router over IPv6, where Cloudflare's anycast is 160 ms further
-   * from this ISP — it was timing the wrong address family, not the proxy.
-   *
-   * So this stays the router, and the ER-resolution machinery is deleted rather than left
-   * behind a flag: it cost two round trips at match start and carried the worst failure
-   * mode in this system, since reading a delegated account from the wrong ER returns
-   * correctly-owned but silently frozen data with no error and no notification.
-   */
-  function resolveWsUrl(): string {
-    return wsUrl ?? ROUTER_WS_ENDPOINT;
-  }
-
   async function connect(): Promise<void> {
     setHealth('connecting');
-    const url = resolveWsUrl();
     if (closed) return;
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(wsUrl);
     socket = ws;
 
     ws.onopen = () => {
@@ -630,6 +597,12 @@ export function subscribeMatch(cfg: MatchSubscriptionConfig): MatchSubscription 
  * split across two places, and case 3 is the regression that rule exists for.
  */
 if (import.meta.env.DEV) {
+  const direct = 'https://devnet-eu.magicblock.app/raid?region=eu';
+  if (sessionWsUrl(direct, ROUTER_ENDPOINT) !== 'wss://devnet-eu.magicblock.app/raid?region=eu' ||
+      sessionWsUrl('http://localhost:8899', 'http://localhost:8900') !== 'ws://localhost:8900' ||
+      sessionWsUrl(direct, 'wss://pubsub.example/raid') !== 'wss://pubsub.example/raid') {
+    throw new Error('subscribe self-check: incorrect session PubSub endpoint');
+  }
   const NOW = 1_000_000;
   const anchorAge = (tickAt: number, crankingAt: number): number =>
     NOW - Math.max(tickAt, crankingAt);

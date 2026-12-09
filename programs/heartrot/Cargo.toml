@@ -17,4 +17,8 @@ crate-type = ["cdylib", "lib"]
 pinocchio.workspace = true
 pinocchio-system.workspace = true
 ephemeral-rollups-pinocchio.workspace = true
+hydra-api.workspace = true
 bytemuck.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

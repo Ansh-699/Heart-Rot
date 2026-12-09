@@ -106,6 +106,7 @@ import {
   type MatchConnections,
   type PlayerSlot,
 } from '../../packages/client/src/index';
+import { readCrankTaskId } from './read-crank-task-id';
 
 // ---------------------------------------------------------------------------
 // Constants read off the program, never invented
@@ -586,7 +587,7 @@ async function openMatch(
   log('delegated', { arenaId: arenaId.toString() });
 
   const startSig = await sendInstructions(match.er, treasury, [
-    startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   await erOk(match.er, startSig, 'start_match');
   const armed = await snapshot(match.er, arena, boss, players);
@@ -963,7 +964,7 @@ async function commitHome(
   players: Address,
 ): Promise<ReturnType<typeof decodeArena> | null> {
   const settleSig = await sendInstructions(er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
   ]);
   await erOk(er, settleSig, 'settle', 45_000);
   log('settle', { signature: settleSig, arena });
@@ -1236,8 +1237,9 @@ async function settleOnly(arenaId: bigint): Promise<void> {
   const { arena, boss, players } = await matchPdas(PROGRAM_ID, arenaId);
   const er = await erConnection();
   const before = await snapshot(er, arena, boss, players);
+  const crankTaskId = await readCrankTaskId(er, arena);
   const sig = await sendInstructions(er, treasury, [
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players, crankTaskId }),
   ]);
   await erOk(er, sig, 'settle', 45_000);
   log('settle_only', {

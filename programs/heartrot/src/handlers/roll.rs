@@ -58,7 +58,6 @@
 use ephemeral_rollups_pinocchio::vrf::{
     consts::{DEFAULT_EPHEMERAL_QUEUE, IDENTITY_SEED, VRF_PROGRAM_ID},
     instruction::RequestRandomnessCpi,
-    pda::scoped_vrf_identity,
     types::RequestRandomness,
 };
 use pinocchio::{
@@ -328,7 +327,8 @@ fn try_consume_roll(
     // forged callback must be refused on the signature, not on some later state condition
     // that a patient attacker could arrange to satisfy.
     assert_signer(vrf_identity)?;
-    let (expected_identity, _) = scoped_vrf_identity(program_id);
+    let (expected_identity, _) =
+        Address::find_program_address(&[IDENTITY_SEED, program_id.as_ref()], &VRF_PROGRAM_ID);
     if !address_eq(vrf_identity.address(), &expected_identity) {
         return Err(HeartrotError::NotVrfIdentity.into());
     }
@@ -425,12 +425,17 @@ mod tests {
     #[test]
     fn scoped_identity_is_distinct_from_both_alternatives() {
         use ephemeral_rollups_pinocchio::vrf::{
-            consts::VRF_PROGRAM_IDENTITY, pda::program_identity_pda,
+            consts::VRF_PROGRAM_IDENTITY,
+            pda::{program_identity_pda_const, scoped_vrf_identity_const},
         };
 
         let program = Address::new_from_array([7u8; 32]);
-        let (scoped, _) = scoped_vrf_identity(&program);
-        let (own_identity, _) = program_identity_pda(&program);
+        let scoped = Address::new_from_array(scoped_vrf_identity_const(&program).0);
+        assert_eq!(
+            scoped,
+            Address::find_program_address(&[IDENTITY_SEED, program.as_ref()], &VRF_PROGRAM_ID).0
+        );
+        let own_identity = Address::new_from_array(program_identity_pda_const(&program).0);
 
         assert_ne!(
             scoped.as_ref(),

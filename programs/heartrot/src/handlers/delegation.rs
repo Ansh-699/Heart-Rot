@@ -41,8 +41,8 @@ use pinocchio::{address::address_eq, error::ProgramError, AccountView, Address, 
 use crate::error::HeartrotError;
 use crate::guards::{assert_owned_by, assert_pda, assert_signer, assert_writable};
 use crate::state::{
-    load, load_mut, Arena, Boss, Players, PHASE_LOBBY, PHASE_ROLLING, PHASE_SETTLED, SEED_ARENA,
-    SEED_BOSS, SEED_PLAYERS,
+    load, load_mut, AccountLayout, Arena, Boss, Players, PHASE_LOBBY, PHASE_ROLLING, PHASE_SETTLED,
+    SEED_ARENA, SEED_BOSS, SEED_PLAYERS,
 };
 
 /// `commit_frequency_ms` for every account we delegate.
@@ -188,6 +188,22 @@ pub fn process_delegate(program_id: &Address, accounts: &mut [AccountView]) -> P
     let boss_bump = assert_pda(boss, &[SEED_BOSS, arena_key.as_ref()], program_id)?;
     let players_bump = assert_pda(players, &[SEED_PLAYERS, arena_key.as_ref()], program_id)?;
 
+    // Keep the arena rent-exempt while Hydra temporarily holds its task deposit.
+    // At the common delegation boundary this also provisions lobbies created before
+    // the upgrade. Re-delegating a refunded or prefunded arena costs nothing extra.
+    let floor = super::init::er_clonable_rent(Arena::LEN)?
+        .checked_add(super::settle::CRANK_RENT)
+        .ok_or(ProgramError::ArithmeticOverflow)?;
+    let shortfall = floor.saturating_sub(arena.lamports());
+    if shortfall > 0 {
+        pinocchio_system::instructions::Transfer {
+            from: payer,
+            to: arena,
+            lamports: shortfall,
+        }
+        .invoke()?;
+    }
+
     // One validator for the whole match. A transaction whose writable accounts
     // resolve to two different ERs is unbuildable, not merely slow (D13), so the
     // identity recorded on `Arena` at init is the only one any of the three may go to.
@@ -287,9 +303,7 @@ pub fn process_commit(program_id: &Address, accounts: &mut [AccountView]) -> Pro
         payer,
         magic_context,
         magic_program,
-        arena,
-        boss,
-        players,
+        [arena, boss, players],
         false,
     )?;
 
@@ -328,31 +342,58 @@ pub fn process_commit(program_id: &Address, accounts: &mut [AccountView]) -> Pro
 /// sit on devnet holding ~0.06 SOL — and it is why this must have a client builder rather
 /// than staying a dispatch entry nobody can reach.
 ///
-/// The caller must **cancel the `boss_tick` crank before invoking this**. A crank
-/// whose account list is frozen around these three keeps firing into accounts that
-/// no longer live on the ER, burning its ten-retry ladder against
-/// `InvalidWritableAccount`. Cancellation is the crank module's job, not this one's,
-/// but the ordering is not optional.
+/// A Hydra arena cancels its task atomically using the trailing crank, vault and
+/// program accounts. Legacy recovery keeps the six-account form for pre-cancelled tasks.
 pub fn process_commit_and_undelegate(
     program_id: &Address,
     accounts: &mut [AccountView],
+    data: &[u8],
 ) -> ProgramResult {
-    let [payer, magic_context, magic_program, arena, boss, players] = accounts else {
+    let require_empty_lobby = match data {
+        [] => false,
+        [1] => true,
+        _ => return Err(ProgramError::InvalidInstructionData),
+    };
+    let [payer, magic_context, magic_program, arena, boss, players, hydra @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
 
+    if require_empty_lobby {
+        assert_empty_lobby(
+            load::<Arena>(&arena.try_borrow()?)?,
+            load::<Players>(&players.try_borrow()?)?,
+        )?;
+    }
     let committee = check_commit_accounts(
         program_id,
         payer,
         magic_context,
         magic_program,
-        arena,
-        boss,
-        players,
+        [arena, boss, players],
         true,
     )?;
 
+    let task_id = load::<Arena>(&arena.try_borrow()?)?.crank_task_id;
+    if task_id == super::settle::HYDRA_TASK_ID {
+        super::settle::cancel_hydra(arena, magic_program, hydra)?;
+    }
     commit_and_undelegate_accounts(payer, &committee, magic_context, magic_program, None, None)
+}
+
+/// A maintenance transaction racing a player claim must leave the lobby delegated.
+fn assert_empty_lobby(arena: &Arena, players: &Players) -> ProgramResult {
+    if arena.phase != PHASE_LOBBY {
+        return Err(HeartrotError::WrongPhase.into());
+    }
+    if arena.seat_occupied != 0
+        || players
+            .slots
+            .iter()
+            .any(|slot| slot.session_pubkey != [0; 32])
+    {
+        return Err(HeartrotError::SeatOccupied.into());
+    }
+    Ok(())
 }
 
 /// Shared validation for the two ER-side handlers, plus the `Settled` transition.
@@ -364,9 +405,7 @@ fn check_commit_accounts(
     payer: &AccountView,
     magic_context: &AccountView,
     magic_program: &AccountView,
-    arena: &mut AccountView,
-    boss: &AccountView,
-    players: &AccountView,
+    [arena, boss, players]: [&mut AccountView; 3],
     settle: bool,
 ) -> Result<[AccountView; 3], ProgramError> {
     // Signer, and deliberately **not** writable — the mirror of `settle`'s payer. The ER
@@ -573,6 +612,34 @@ mod tests {
     use super::*;
     use crate::state::{PHASE_FIGHTING, PHASE_ROLLED, PHASE_SETTLING};
     use bytemuck::Zeroable;
+
+    #[test]
+    fn maintenance_requires_an_empty_lobby_at_execution() {
+        let mut arena = arena_in(PHASE_LOBBY);
+        let mut players = Players::zeroed();
+        assert!(assert_empty_lobby(&arena, &players).is_ok());
+        arena.seat_occupied = 1;
+        assert_eq!(
+            assert_empty_lobby(&arena, &players),
+            Err(HeartrotError::SeatOccupied.into())
+        );
+        arena.seat_occupied = 0;
+        players.slots[1].session_pubkey = [7; 32];
+        assert_eq!(
+            assert_empty_lobby(&arena, &players),
+            Err(HeartrotError::SeatOccupied.into())
+        );
+        arena.phase = PHASE_FIGHTING;
+        assert_eq!(
+            assert_empty_lobby(&arena, &players),
+            Err(HeartrotError::WrongPhase.into())
+        );
+        let program_id = Address::new_from_array([7; 32]);
+        assert_eq!(
+            process_commit_and_undelegate(&program_id, &mut [], &[2]),
+            Err(ProgramError::InvalidInstructionData)
+        );
+    }
 
     fn arena_in(phase: u8) -> Arena {
         let mut a = Arena::zeroed();

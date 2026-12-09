@@ -17,13 +17,10 @@
  *      the wrong data. Every meta below carries its index in a comment, and the indices
  *      mirror the handler's own reads.
  *
- * Three of the program's routes have no builder here, and none of them is an omission —
- * each names a signer no client holds, so a builder would only ever produce a transaction
- * that cannot be signed:
+ * Three instructions are issued by validator services:
  *
- *   - **Tag 8 `BossTick`** — signed by the crank signer PDA. Its account list is frozen
- *     into the validator's crank row by `start_match`'s scheduling CPI and replayed from
- *     there forever.
+ *   - **Tag 8 `BossTick`** — Hydra executes the scheduled instruction and the raid
+ *     verifies its originating crank. Older arenas use the legacy crank signer PDA.
  *   - **Tag 14 `ConsumeRoll`** — signed by the scoped VRF identity PDA under the *VRF*
  *     program. The oracle builds it, from the discriminator, metas and `callback_args`
  *     that tag 13's CPI froze into the request.
@@ -51,8 +48,10 @@ import {
 import { MAX_SEATS, N_CLASSES, RAID_ACTIONS, type RaidAction, type ShotTier } from './layout';
 import {
   DELEGATION_PROGRAM_ID,
+  HYDRA_PROGRAM_ID,
   MAGIC_CONTEXT_ID,
   MAGIC_PROGRAM_ID,
+  MAGIC_RENT_VAULT_ID,
   SLOT_HASHES_SYSVAR_ID,
   SYSTEM_PROGRAM_ID,
   VRF_ORACLE_QUEUE_ID,
@@ -60,6 +59,7 @@ import {
   delegationBufferPda,
   delegationMetadataPda,
   delegationRecordPda,
+  hydraCrankPda,
   programIdentityPda,
 } from './pda';
 
@@ -398,6 +398,16 @@ export function nextIncarnation(p: {
 // ER instructions
 // ---------------------------------------------------------------------------
 
+/** The common trailing accounts for creating or cancelling a raid's Hydra crank. */
+async function schedulerAccounts(arena: Address, taskId = -1n): Promise<AccountMeta[]> {
+  if (taskId !== -1n) return []; // Unarmed and legacy arenas keep their original account lists.
+  return [
+    { address: await hydraCrankPda(arena), role: AccountRole.WRITABLE },
+    { address: MAGIC_RENT_VAULT_ID, role: AccountRole.WRITABLE },
+    { address: HYDRA_PROGRAM_ID, role: AccountRole.READONLY },
+  ];
+}
+
 /**
  * Tag 3 — open the muster window and schedule the `boss_tick` crank. ER.
  *
@@ -411,36 +421,33 @@ export function nextIncarnation(p: {
  * start route exactly like the existing 409 — retry, do not surface — because it means
  * the caller raced ahead of its own `enter_gate` landing.
  *
- * The scheduling CPI freezes `[arena, boss, players, crank_signer]` into the validator's
- * task row for the whole match, and schedules every iteration up front: a crank carries
- * no writable signer, so it can never re-arm itself. `TICK_ITERATIONS` on chain now covers
- * the muster as well as the fight, which is why it could not stay a literal.
+ * The scheduling CPI stores the tick, its match accounts and the instructions sysvar
+ * in the Hydra crank sponsored by the delegated arena.
  */
-export function beginMuster(p: {
+export async function beginMuster(p: {
   programId: Address;
   payer: Address;
   arena: Address;
   boss: Address;
   players: Address;
-}): HeartrotInstruction {
+}): Promise<HeartrotInstruction> {
   const { data } = alloc(IX_START_MATCH, 0);
   return {
     programAddress: p.programId,
     accounts: [
-      { address: p.payer, role: AccountRole.WRITABLE_SIGNER }, // 0 payer — becomes the task authority
+      { address: p.payer, role: AccountRole.READONLY_SIGNER }, // 0 treasury authorizes the muster
       { address: p.arena, role: AccountRole.WRITABLE }, // 1 arena
       { address: p.boss, role: AccountRole.WRITABLE }, // 2 boss
       { address: p.players, role: AccountRole.WRITABLE }, // 3 players
       { address: MAGIC_PROGRAM_ID, role: AccountRole.READONLY }, // 4 magic_program
+      ...(await schedulerAccounts(p.arena)), // 5–7 Hydra crank, vault, program
     ],
     data,
   };
 }
 
 /**
- * The name tag 3 had while it still meant "start the fight". Kept only so
- * `worker/src/routes.ts` keeps building across the ship; delete it once that route calls
- * {@link beginMuster}. Same instruction, same bytes — there is no second implementation.
+ * Historical name for {@link beginMuster}, retained for existing callers.
  */
 export const startMatch = beginMuster;
 
@@ -760,13 +767,16 @@ export function raidAction(p: {
  * Cancelling has to happen before the accounts leave the ER or the crank fires into
  * undelegated accounts; there is no separate CancelTask tag because the handler does it.
  */
-export function settle(p: {
+export async function settle(p: {
   programId: Address;
   payer: Address;
   arena: Address;
   boss: Address;
   players: Address;
-}): HeartrotInstruction {
+  /** Pass the arena's task ID when settling an existing arena. */
+  crankTaskId?: bigint;
+}): Promise<HeartrotInstruction> {
+  const scheduler = await schedulerAccounts(p.arena, p.crankTaskId);
   const { data } = alloc(IX_SETTLE, 0);
   return {
     programAddress: p.programId,
@@ -777,29 +787,22 @@ export function settle(p: {
       { address: p.players, role: AccountRole.WRITABLE }, // 3 players
       { address: MAGIC_CONTEXT_ID, role: AccountRole.WRITABLE }, // 4 magic_context
       { address: MAGIC_PROGRAM_ID, role: AccountRole.READONLY }, // 5 magic_program
+      ...scheduler,
     ],
     data,
   };
 }
 
 /**
- * Tags 11 and 12 share one account list, byte for byte: **exactly 6**, and the order is
- * deliberately *not* tag 9's — the two magic accounts come second and third, before the
- * match accounts. Both handlers destructure with no `..`, so a seventh account is
- * `NotEnoughAccountKeys`, and a swapped pair would hand `magic_context` to the arena slot.
- *
- * `payer` is a **read-only** signer. The ER rejects a writable account it does not hold
- * delegated with `InvalidWritableAccount`, and the crank authority is a base-layer key, so
- * it signs read-only and a throwaway keypair is the transaction's fee payer. ER fees are
- * zero, so that keypair needs no funding — an unfunded session key has already played a
- * whole match on devnet.
+ * Tags 11 and 12 share the six commit accounts. Tag 12 appends the Hydra accounts
+ * for an armed raid. The arena receives the crank's rent refund.
  */
 function commitAccounts(p: {
   payer: Address;
   arena: Address;
   boss: Address;
   players: Address;
-}): readonly AccountMeta[] {
+}, scheduler: readonly AccountMeta[] = []): readonly AccountMeta[] {
   return [
     { address: p.payer, role: AccountRole.READONLY_SIGNER }, // 0 payer — must be Arena.crank_authority
     { address: MAGIC_CONTEXT_ID, role: AccountRole.WRITABLE }, // 1 magic_context
@@ -807,6 +810,7 @@ function commitAccounts(p: {
     { address: p.arena, role: AccountRole.WRITABLE }, // 3 arena
     { address: p.boss, role: AccountRole.WRITABLE }, // 4 boss
     { address: p.players, role: AccountRole.WRITABLE }, // 5 players
+    ...scheduler,
   ];
 }
 
@@ -837,7 +841,7 @@ export function commit(p: {
 }
 
 /**
- * Tag 12 — commit and hand the three accounts back to the base layer. ER, no args,
+ * Tag 12 — commit and hand the three accounts back to the base layer. ER,
  * operator-only. **This is the stranded-arena recovery path.**
  *
  * From `PHASE_LOBBY` it undelegates and leaves the phase at `Lobby`: an arena that was
@@ -847,24 +851,26 @@ export function commit(p: {
  *
  * From `Fighting`/`Settling`/`Rolled`/`Settled` it sets `PHASE_SETTLED`, and a repeat send
  * is **accepted rather than refused** — `Settled → Settled` is a legal edge, so a retry
- * after a lost confirmation is safe. From `PHASE_ROLLING` it is refused with `Custom(6)`
- * `WrongPhase`, for the same in-flight-callback reason as tag 11.
+ * after a lost confirmation is safe. Operators can use this route to recover a stuck roll.
  *
- * Cancel the tag 8 crank first if the match was ever started, or it keeps firing every
- * `TICK_MS` into accounts that no longer live on the ER. `settle` (tag 9) does both in one
- * instruction and is the normal end of a match; this tag is for the arenas that cannot
- * reach it.
+ * Hydra recovery includes the crank accounts so the handler can cancel it before the
+ * match accounts return to Solana.
  */
-export function commitAndUndelegate(p: {
+export async function commitAndUndelegate(p: {
   programId: Address;
-  /** Must equal `Arena.crank_authority`. Signs read-only; a throwaway key pays the fee. */
+  /** Must equal `Arena.crank_authority`. */
   payer: Address;
   arena: Address;
   boss: Address;
   players: Address;
-}): HeartrotInstruction {
-  const { data } = alloc(IX_COMMIT_AND_UNDELEGATE, 0);
-  return { programAddress: p.programId, accounts: commitAccounts(p), data };
+  crankTaskId: bigint;
+  /** Refuse maintenance if the raid starts or a seat is claimed before execution. */
+  requireEmptyLobby?: boolean;
+}): Promise<HeartrotInstruction> {
+  const { data } = alloc(IX_COMMIT_AND_UNDELEGATE, p.requireEmptyLobby ? 1 : 0);
+  if (p.requireEmptyLobby) data[1] = 1;
+  const scheduler = await schedulerAccounts(p.arena, p.crankTaskId);
+  return { programAddress: p.programId, accounts: commitAccounts(p, scheduler), data };
 }
 
 /**

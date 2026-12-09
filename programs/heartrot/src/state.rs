@@ -641,13 +641,10 @@ pub struct Arena {
     pub raid_size: u8,
     /// Match identity. Also the `Arena` PDA seed.
     pub arena_id: u64,
-    /// Validator-**global** crank namespace, so it must be a wide random positive
-    /// value — a collision fails silently *after* the scheduling CPI returns Ok, and
-    /// is recorded only to a local table we cannot read. i64, not u64: the crank
-    /// arguments are signed and the published docs are wrong about it (D10).
+    /// Positive for a legacy Magic task, -1 for a sponsored Hydra task, 0 before arming.
     pub crank_task_id: i64,
     /// The authoritative clock. Never wall-clock: cranks make no timing guarantee,
-    /// 400 ms is a target and not a contract.
+    /// The target interval is `TICK_MS`.
     pub tick: u32,
     /// Tick at which the raid enrages, or 0 for "no fight is running".
     ///
@@ -676,9 +673,7 @@ pub struct Arena {
     pub difficulty: u8,
     /// 1 once an upgraded program has initialized or ticked this arena. Was zero padding.
     pub raid_combat_version: u8,
-    /// Treasury address the crank signer PDA derives from:
-    /// `find_program_address([b"crank-executor", crank_authority], CRANK_PROGRAM_ID)`.
-    /// `boss_tick` authorizes against that PDA and never against a player key.
+    /// Treasury authorized to arm and settle the task sponsored by this arena.
     pub crank_authority: [u8; 32],
     /// Which ER these accounts live on. A client that resolves its own ER can land on
     /// the wrong one and see a correctly-owned, silently frozen world with zero errors
@@ -1011,10 +1006,6 @@ impl Arena {
     /// [`Players::reset_for_incarnation`] and [`Boss::reset_for_incarnation`]) every seat
     /// and every point of boss HP.
     ///
-    /// `crank_task_id` is deliberately left alone: `start_match` mints a fresh one over it
-    /// before scheduling, and zeroing it here would only invite a caller to schedule
-    /// against 0 — the most collision-prone id on a validator-global namespace.
-    ///
     /// The incarnation counter is this field and nothing else. Two settlements cannot race
     /// it: this runs only from `SETTLED` and leaves `LOBBY`, and `LOBBY → LOBBY` is not a
     /// legal edge, so the second transaction is rejected rather than advancing twice.
@@ -1024,6 +1015,7 @@ impl Arena {
         }
         self.try_set_phase(PHASE_LOBBY)?;
 
+        self.crank_task_id = 0;
         self.affix_seed = self.next_affix_seed;
         self.next_affix_seed = [0u8; 32];
         self.roll_requested_tick = 0;
@@ -1281,7 +1273,7 @@ pub const fn charged_damage(class: u8) -> u16 {
 }
 
 const _: () = {
-    assert!(CHARGE_MS % SLOT_MS == 0 && CHARGE_SLOTS > 0);
+    assert!(CHARGE_MS.is_multiple_of(SLOT_MS) && CHARGE_SLOTS > 0);
     // The octant owns bits 0..2 (`player::octant` answers 0..7); the flag must not alias it
     // and must fit the byte.
     assert!(CHARGED_SHOT_BIT >= 3 && CHARGED_SHOT_BIT < 8);
@@ -1331,7 +1323,7 @@ pub const fn super_damage(class: u8) -> u16 {
 }
 
 const _: () = {
-    assert!(SUPER_MS % SLOT_MS == 0 && SUPER_SLOTS > 0);
+    assert!(SUPER_MS.is_multiple_of(SLOT_MS) && SUPER_SLOTS > 0);
     // Strictly longer than the charged hold, or the tiers are not ordered and the client's
     // downgrade ladder on `NotCharged` (super → charged → plain) has nothing to step to.
     assert!(SUPER_SLOTS > CHARGE_SLOTS);
@@ -1383,7 +1375,7 @@ pub const fn ttk_s_tier(shell_hp: u32, raid_size: u8, tier: u8) -> u32 {
         / CLASS_PERIOD_MS[CLASS_KNIGHT as usize]);
     let shell = shell_hp * (100 - vent_pct(raid_size, tier)) / 100;
     let core = core_hp_required(raid_size, tier) as u32;
-    (shell + core + dps - 1) / dps
+    (shell + core).div_ceil(dps)
 }
 
 /// The shell the vent curve was tuned against: `init::BOSS_PARTS_BASE` summed — four thorns
@@ -1585,11 +1577,7 @@ impl PlayerSlot {
         // Round to nearest, so the reconstructed ray straddles the real one instead of
         // leaning one way for the whole quadrant. `max == 0` is unreachable through
         // `shoot` — `octant` rejects `(0, 0)` — but this is a total function anyway.
-        let ratio = if max == 0 {
-            0
-        } else {
-            ((min * 15 + max / 2) / max) as u8
-        };
+        let ratio = (min * 15 + max / 2).checked_div(max).unwrap_or(0) as u8;
         self.class_aim = (self.class_aim & CLASS_MASK) | (sector << 4) | ratio;
     }
 }

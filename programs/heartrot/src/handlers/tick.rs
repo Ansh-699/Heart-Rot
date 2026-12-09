@@ -1,44 +1,14 @@
 //! `boss_tick()` — the game loop, run by the ER's crank scheduler every
 //! [`crate::state::TICK_MS`] (100 ms).
 //!
-//! This is the only instruction in the program nobody sends. A row in the validator's
-//! SQLite table replays a *frozen* account list — `[Arena, Boss, Players, crank_signer]`
-//! — against this handler, `iterations` times, and three properties of that arrangement
-//! shape every line below:
+//! Hydra replays the four-account template recorded at muster. Before mutating any
+//! state the tick verifies its position immediately after a Hydra Trigger for this
+//! arena and sponsor. Raids armed with the legacy scheduler still supply their
+//! original read-only signer PDA. An invalid proof returns `NotCrankSigner`.
 //!
-//! 1. **The crank's own path must never return `Err`.** Ten consecutive failures move
-//!    the task to `failed_tasks` and it never ticks again — ~26 s into a six-minute
-//!    match, with no RPC to ask whether it is still alive. So every rejection the crank
-//!    can actually reach is `return Ok(())`, there is no `?` on anything that can fail,
-//!    no `unwrap`, no unchecked index, and no arithmetic that can overflow-panic under
-//!    `overflow-checks = true`. A no-op tick still surfaces: `Arena.tick` stops
-//!    advancing and the client's 45 s watchdog settles the match. A dead task surfaces
-//!    as nothing at all.
-//!
-//!    The **one** exception is the crank-signer check, which returns
-//!    [`HeartrotError::NotCrankSigner`]. That path is unreachable for the crank by
-//!    construction: `Arena.crank_authority` is written once by `init_arena` and by
-//!    nothing afterwards, and `settle::start_match` freezes into the crank row the
-//!    signer PDA derived from that same field — so the value this handler re-derives
-//!    against cannot have moved. The only sender who can fail it is someone hand-building
-//!    a `boss_tick`, and answering that with `Ok(())` is exactly the H5 complaint: a
-//!    forged tick and a real one become indistinguishable to everything watching. A
-//!    rejection the crank cannot reach spends none of its ten strikes.
-//! 2. **It cannot re-arm itself and cannot draw randomness.** `ScheduleTask` needs a
-//!    writable signer and a crank instruction may carry none, which also rules out the
-//!    VRF request (its `payer` is a writable signer). Iterations are scheduled for the
-//!    whole match up front, and per-tick entropy is derived arithmetically from
-//!    `Arena.affix_seed` — see [`mix64`].
-//! 3. **The whole transaction gets 400,000 CU.** Not 1.4 M: the crank transaction is
-//!    `[noop, ExecuteCrank]` with no `ComputeBudget` instruction, and we do not build
-//!    it, so the ceiling is `2 × 200,000` and unraisable. The loops below are therefore
-//!    fixed-bound, allocation-free, and broad-phased before any multiply.
-//! 4. **It is the arena's only clock, in every phase.** [`heartbeat`] advances
-//!    `Arena.tick` before any phase gate, so `tick` is a crank-liveness heartbeat rather
-//!    than a fight timer. [`Arena::abandon_roll`] measures the VRF timeout against it, and
-//!    a clock that only ran while `FIGHTING` would freeze in `PHASE_ROLLING` — the timeout
-//!    would never fire and a VRF outage would wedge the arena there for good.
-//!
+//! The 400,000 CU budget covers bounded, allocation-free combat and the heartbeat.
+//! The heartbeat also runs outside combat since the VRF timeout is measured in ticks.
+
 //! Order of operations is the spec's. Damage *to* the boss is not here — that is
 //! `shoot`, a player transaction.
 //!
@@ -50,13 +20,8 @@ use pinocchio::{AccountView, Address, ProgramResult};
 
 use crate::error::HeartrotError;
 use crate::guards::{assert_owned_by, assert_pda_at_bump, assert_signer, assert_writable};
-// The crank identity, imported rather than re-declared. `settle::start_match` derives the
-// signer it freezes into the crank row from these two values and this handler re-derives
-// the signer it authorizes against from them: they are the write side and the verify side
-// of one authorization, and two editable copies let the two drift with nothing failing to
-// compile. A drift is invisible in production — the task fails every tick, burns its ten
-// retries and is deleted ~26 s into the match while every path here still returns `Ok(())`.
-use crate::handlers::settle::{CRANK_PROGRAM_ID, CRANK_SIGNER_SEED};
+use crate::handlers::settle::{arena_crank_address, CRANK_PROGRAM_ID, CRANK_SIGNER_SEED, HYDRA_TASK_ID};
+use ephemeral_rollups_pinocchio::crank::hydra::require_hydra_crank;
 // The vent rule, imported rather than re-derived: `shoot` recomputes it on every landed
 // shot and this handler on every tick, and a second copy of the threshold here is the
 // shell threshold stored twice — which it was, as a literal 35 beside `shoot.rs`'s, until
@@ -485,7 +450,7 @@ fn heartbeat(arena: &mut Arena) -> bool {
 /// the data rather than a rule someone maintains. With the vent open the torso lunges
 /// regardless, which is why that branch is checked first and consults no limb.
 fn slam_lane(affix_seed: &[u8; 32], tick: u32, boss: &Boss) -> Option<i32> {
-    if tick % SLAM_PERIOD_TICKS != 0 {
+    if !tick.is_multiple_of(SLAM_PERIOD_TICKS) {
         return None;
     }
     if boss.vent_open != 0 {
@@ -1120,7 +1085,7 @@ fn spawn_volley(
 /// | 0 | `Arena` | writable — clock, bullet pool, phase |
 /// | 1 | `Boss` | writable — timer, aggro, vent |
 /// | 2 | `Players` | writable — health, deaths |
-/// | 3 | `crank_signer` | read-only signer, `[b"crank-executor", crank_authority]` under `Crank111…` |
+/// | 3 | tick proof | read-only instructions sysvar, or the legacy read-only crank signer |
 ///
 /// Four metas plus two program ids: six keys against the ER's ~38-key ceiling. That
 /// headroom is not spare capacity — the list is frozen at schedule time and replayed
@@ -1132,16 +1097,13 @@ fn spawn_volley(
 /// check is the single exception and returns [`HeartrotError::NotCrankSigner`]; the same
 /// docs argue why the crank cannot reach it.
 pub fn process(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
-    let [arena_account, boss_account, players_account, crank_signer, ..] = accounts else {
+    let [arena_account, boss_account, players_account, proof, ..] = accounts else {
         return Ok(());
     };
 
     // Account-level checks first, before anything is borrowed — `try_borrow_mut` holds
     // the `AccountView` mutably for the life of the borrow, so the immutable
     // interrogation has to happen up front.
-    if assert_signer(crank_signer).is_err() {
-        return Err(HeartrotError::NotCrankSigner.into());
-    }
     for account in [&*arena_account, &*boss_account, &*players_account] {
         if assert_owned_by(account, program_id).is_err() || assert_writable(account).is_err() {
             return Ok(());
@@ -1149,7 +1111,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView]) -> ProgramRes
     }
 
     let arena_key = *arena_account.address();
-    let signer_key = *crank_signer.address();
     // Copied out before anything is borrowed: `try_borrow_mut` locks the whole
     // `AccountView`, and the derivation below needs the address while the data is held.
     let boss_key = *boss_account.address();
@@ -1166,30 +1127,22 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView]) -> ProgramRes
         return Ok(());
     };
 
-    // The crank signer is the entire authorization for this instruction, and it is not
-    // optional theatre: ER transaction fees are 0 and the ER runs no fee-payer
-    // validation, so without this check any keypair could drive the match clock as fast
-    // as it could send transactions — instant enrage, instant wipe, for free.
-    //
-    // Derived rather than stored because the layout has no `crank_signer` field, only
-    // the `crank_authority` it comes from. `derive_program_address` costs one sha256
-    // plus one curve check per bump attempt (~1.2 attempts expected), a rounding error
-    // against 400 K.
-    //
-    // These two are the file's only `Err`, and they are safe for the reason the module
-    // header gives: `crank_authority` is write-once in `init_arena`, `start_match`
-    // freezes the signer derived from it into the crank row, and this re-derives from
-    // the same field — so the real crank cannot fail here and spends none of its ten
-    // strikes. A caller that *does* fail is hand-building a `boss_tick`, and it now gets
-    // `Custom(2)` instead of a success indistinguishable from a real tick.
-    let Some((expected_signer, _bump)) = Address::derive_program_address::<2>(
-        &[CRANK_SIGNER_SEED, arena.crank_authority.as_slice()],
-        &CRANK_PROGRAM_ID,
-    ) else {
-        return Err(HeartrotError::NotCrankSigner.into());
-    };
-    if signer_key != expected_signer {
-        return Err(HeartrotError::NotCrankSigner.into());
+    // Authenticate before the heartbeat or any other write. Legacy tasks already in
+    // flight keep their frozen signer meta; new tasks carry the instructions sysvar.
+    if arena.crank_task_id == HYDRA_TASK_ID {
+        let expected = arena_crank_address(&arena_key);
+        require_hydra_crank(proof, &expected, 0).map_err(|_| HeartrotError::NotCrankSigner)?;
+    } else {
+        let expected = Address::derive_program_address::<2>(
+            &[CRANK_SIGNER_SEED, &arena.crank_authority],
+            &CRANK_PROGRAM_ID,
+        );
+        if arena.crank_task_id <= 0
+            || assert_signer(proof).is_err()
+            || !expected.is_some_and(|(key, _)| proof.address() == &key)
+        {
+            return Err(HeartrotError::NotCrankSigner.into());
+        }
     }
 
     // The clock, the VRF timeout and the phase gate, before any other account is even

@@ -482,7 +482,7 @@ async function main(): Promise<void> {
   say('\n[7] start_match + crank observation');
   let crankTicks = -1;
   try {
-    await send(er, treasury, [startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players })], 'start_match');
+    await send(er, treasury, [await startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players })], 'start_match');
     const t0 = decodeArena((await readAccount(er, arena))!);
     say(`  phase=${t0.phase} tick=${t0.tick} crank_task_id=${t0.crankTaskId}`);
     if (t0.phase !== PHASE_FIGHTING) surprise(`phase after start_match is ${t0.phase}`);
@@ -498,7 +498,7 @@ async function main(): Promise<void> {
   // -- 8. settle: commit + undelegate ----------------------------------------
   say('\n[8] settle (commit_and_undelegate)');
   const settleIx = withSigners(
-    settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+    await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
     [treasury],
   );
   await send(er, session, [computeBudget(400_000), settleIx], 'settle', 40_000);

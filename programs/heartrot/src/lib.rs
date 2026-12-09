@@ -48,7 +48,7 @@
 //! | 17 | `player::use_door` | ER | session key |
 //! | 18 | `raid::process` | ER | session key |
 //! | 7 | `shoot::process` | ER | session key |
-//! | 8 | `tick::process` | ER | crank signer PDA (read-only) |
+//! | 8 | `tick::process` | ER | Hydra Trigger for the canonical crank, or legacy crank signer |
 //! | 9 | `settle::settle` | ER | treasury |
 //! | 10 | `settle::write_leaderboard` | base | treasury |
 //! | 11 | `delegation::process_commit` | ER | treasury |
@@ -135,7 +135,7 @@ const MAX_ACCOUNTS: usize = 40;
 /// compatibility: the client sends `write_leaderboard` a 10-byte
 /// `(arena_id, incarnation)` block that the handler ignores in favour of the authoritative
 /// pair it reads off the `Arena` account.
-const ZERO_ARG_TAGS: [u8; 6] = [2, 3, 9, 11, 12, 15];
+const ZERO_ARG_TAGS: [u8; 5] = [2, 3, 9, 11, 15];
 
 entrypoint!(process_instruction, MAX_ACCOUNTS);
 
@@ -192,7 +192,7 @@ pub fn process_instruction(
         9 => handlers::settle::settle(program_id, accounts),
         10 => handlers::settle::write_leaderboard(program_id, accounts),
         11 => handlers::delegation::process_commit(program_id, accounts),
-        12 => handlers::delegation::process_commit_and_undelegate(program_id, accounts),
+        12 => handlers::delegation::process_commit_and_undelegate(program_id, accounts, data),
         13 => handlers::roll::request_roll(program_id, accounts, data),
 
         // The VRF oracle's callback. It reaches the ordinary tag split rather than a

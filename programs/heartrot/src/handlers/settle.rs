@@ -1,55 +1,20 @@
-//! The match lifecycle outside combat: arm the crank, end the match, record the result.
-//!
-//! Three instructions, and they are the whole module: `start_match` (tag 3, ER) flips the
-//! arena to `Fighting` and schedules `boss_tick` for the rest of the match, `settle`
-//! (tag 9, ER) cancels that crank and commits the three delegated accounts home, and
-//! `write_leaderboard` (tag 10, base layer) appends the result to the ring.
-//!
-//! The VRF round trip that picks the *next* incarnation's ruleset is deliberately not
-//! here: `handlers::roll` owns tags 13 and 14, and `handlers::init` owns tag 15. What this
-//! module owes them is the two orderings below — `settle` must refuse to commit a `Rolling`
-//! arena, and `write_leaderboard` must have run before tag 15 zeroes the roster.
-//!
-//! The phase byte is never assigned here. Every transition goes through
-//! `state::Arena`'s methods, which check it against `state::PHASE_EDGES` — the one place
-//! the game loop's control flow is written down, shared with the four other files that
-//! move `phase`. That is what makes the refusal above structural rather than a rule this
-//! file has to remember.
-//!
-//! Four validator behaviours drive nearly every decision below. All four were read from
-//! `magicblock-core` 0.14.11 at commit `cec4cf5`, which is what devnet runs today
-//! (`docs/research/er-cranks.md`):
-//!
-//! 1. **`task_id` is a validator-global namespace and a collision fails *silently*
-//!    after the scheduling CPI returns `Ok`.** The failure is recorded only to a table
-//!    inside the validator that no RPC exposes. So the id must be wide and random, it
-//!    lives on `Arena.crank_task_id` where `settle` can find it again, and it is an `i64`
-//!    — the published docs say `u64` and are wrong. Because that namespace is shared with
-//!    everyone, the id must also be *unguessable*: an id anyone can precompute can be
-//!    squatted before the match starts and the match then never ticks, with no error
-//!    anywhere. [`mint_task_id`] is where that is dealt with.
-//! 2. **A crank instruction may carry no writable signer**, only the read-only
-//!    `crank_signer` PDA, and **a crank cannot re-arm itself** — `ScheduleTask` needs a
-//!    writable signer. Every iteration of the match is therefore scheduled up front.
-//! 3. **A crank's account list is frozen at schedule time and replayed verbatim
-//!    forever**, and the crank transaction goes through the same ~38-key validation as
-//!    everything else. `boss_tick`'s list is `[Arena, Boss, Players, crank_signer]` —
-//!    four metas plus two program ids, six keys against the ceiling.
-//! 4. **A failing crank retries ten times over ~26 s and is then deleted permanently.**
-//!    Undelegating while a task is still armed therefore does not merely orphan it, it
-//!    burns the ladder and leaves an unrecoverable row. That is why the cancel lives
-//!    *inside* [`settle`], immediately before the commit, rather than in an instruction
-//!    of its own: a second ER round trip is a window in which the two can be reordered,
-//!    and the ordering is not optional.
+//! The treasury opens the muster and schedules authenticated boss ticks on the ER.
+//! Settlement cancels the task before committing the match back to the base layer.
+//! The leaderboard write uses the committed result and is idempotent across retries.
 
 use ephemeral_rollups_pinocchio::{
-    consts::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID},
-    crank::{CancelCrankCpi, CrankInstruction, ScheduleCrankArgs, ScheduleCrankCpi},
+    consts::{MAGIC_ACCOUNT_VAULT_ID, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID},
+    crank::hydra::{ephemeral, find_ephemeral_crank_pda, CreateArgs},
     instruction::commit_and_undelegate_accounts,
 };
+use hydra_api::instruction::{
+    SchedMeta, ScheduledIx, CREATE_FIXED_PREFIX_LEN, CREATE_IX_HEADER_LEN,
+};
 use pinocchio::{
-    error::ProgramError, instruction::InstructionAccount, sysvars::slot_hashes, AccountView,
-    Address, ProgramResult,
+    cpi::{Seed, Signer},
+    error::ProgramError,
+    sysvars::{clock::Clock, instructions::INSTRUCTIONS_ID, Sysvar},
+    AccountView, Address, ProgramResult,
 };
 
 use crate::error::HeartrotError;
@@ -64,7 +29,7 @@ use crate::handlers::init::TREASURY;
 use crate::state::{
     load, load_mut, Arena, Leaderboard, LeaderboardEntry, Players, ENRAGE_TICKS, LEADERBOARD_CAP,
     MUSTER_TICKS, OUTCOME_UNDECIDED, PHASE_MUSTERING, PHASE_SETTLED, ROLL_TIMEOUT_TICKS, SEED_BOSS,
-    SEED_LEADERBOARD, SEED_PLAYERS,
+    SEED_ARENA, SEED_LEADERBOARD, SEED_PLAYERS,
 };
 
 // ---------------------------------------------------------------------------
@@ -86,88 +51,74 @@ pub const CRANK_PROGRAM_ID: Address = Address::new_from_array([
 /// `find_program_address([CRANK_SIGNER_SEED, task_authority], CRANK_PROGRAM_ID)`.
 pub const CRANK_SIGNER_SEED: &[u8] = b"crank-executor";
 
-/// The dispatch byte this module *emits*: `start_match` freezes it into the crank row and
-/// the validator replays it at us every 400 ms, so `lib.rs` must keep routing it to
-/// `tick::process` or the whole match goes inert with nothing to look at.
+/// Scheduled instruction discriminator, shared by both generations of crank.
 pub const IX_BOSS_TICK: u8 = 8;
 
-/// Target gap between ticks. A floor, not a guarantee — the scheduler re-queues at
-/// `last_execution + interval`, so ticks drift under load rather than catching up.
-/// Nothing in the game may read wall-clock time; `Arena.tick` is the only clock.
-const TICK_INTERVAL_MS: i64 = crate::state::TICK_MS as i64;
+/// Positive IDs identify legacy Magic tasks. This sentinel selects the Hydra verifier.
+pub const HYDRA_TASK_ID: i64 = -1;
 
-/// Ticks the crank is armed for: the whole muster plus the whole fight, at 1.25×.
-///
-/// **Derived, never a literal.** A match now spans [`MUSTER_TICKS`] before anyone can
-/// shoot and [`ENRAGE_TICKS`] after, and the crank **cannot be topped up** — `ScheduleTask`
-/// needs a writable signer and a scheduled instruction carries none. The old literal
-/// `4_500` came with a comment claiming "900 ticks = 6 minutes, so 5× headroom"; both
-/// halves predate `TICK_MS` 400 → 100, the real budget is 3,800 ticks, and 4,500 was 1.18×.
-/// Getting this wrong is a raid that goes inert mid-fight with nothing failing anywhere.
-const TICK_ITERATIONS: i64 = (MUSTER_TICKS as i64 + ENRAGE_TICKS as i64) * 5 / 4;
-
-/// The budget, stated as a relation rather than as the number it currently comes to.
-/// A match runs [`MUSTER_TICKS`] + [`ENRAGE_TICKS`] at the outside, and the settle that
-/// follows may sit through a whole [`ROLL_TIMEOUT_TICKS`] before the task is cancelled;
-/// the crank has to outlive all three. An `== 4_750` here would be the same fact stored
-/// twice and would pass unchanged the day one of the durations moves.
-const _: () = assert!(
-    TICK_ITERATIONS >= (MUSTER_TICKS + ENRAGE_TICKS + ROLL_TIMEOUT_TICKS) as i64,
-    "TICK_ITERATIONS must outlive muster + enrage + the roll timeout; a crank cannot be topped up"
+/// The routed devnet ERs produce 10 ms slots. Hydra schedules in slots.
+const ER_BLOCK_TIME_MS: u32 = 10;
+const TICK_INTERVAL_SLOTS: u64 = crate::state::TICK_MS.div_ceil(ER_BLOCK_TIME_MS) as u64;
+const TICK_ITERATIONS: u64 = (MUSTER_TICKS as u64 + ENRAGE_TICKS as u64) * 5 / 4;
+const _: () = assert!(TICK_ITERATIONS >= (MUSTER_TICKS + ENRAGE_TICKS + ROLL_TIMEOUT_TICKS) as u64);
+const TICK_META_COUNT: usize = 4;
+const TICK_DATA_LEN: usize = 1;
+const SCHEDULE_BUF_LEN: usize = 1 + CREATE_FIXED_PREFIX_LEN + CREATE_IX_HEADER_LEN
+    + TICK_META_COUNT * hydra_api::SERIALIZED_META_SIZE + TICK_DATA_LEN;
+/// Refundable at cancellation. The scheduled template becomes a sysvar-format instruction
+/// region in Hydra's crank account; its storage format differs from the Create wire.
+pub(super) const CRANK_RENT: u64 = ephemeral_rollups_pinocchio::magic_accounts::rent(
+    hydra_api::state::crank_account_size(hydra_api::state::region_len_for(TICK_META_COUNT, TICK_DATA_LEN)) as u32
 );
 
-/// `ScheduleTask` payload: 4 discriminant + 32 args header + one `CrankInstruction`
-/// (32 program id + 8 count + 4×34 metas + 8 len + 1 data) = 221 bytes. Rounded up.
-/// The SDK bounds-checks against `serialized_size()` and errors rather than truncating,
-/// so an under-sized buffer surfaces as `InvalidInstructionData`, not corruption.
-const SCHEDULE_BUF_LEN: usize = 256;
-
-/// Hash domain for [`mint_task_id`]. Distinct from `init_arena`'s `b"crank"` domain so
-/// the two derivations over the same arena can never land on the same id.
-const DOMAIN_TASK: &[u8] = b"crank-task";
-
-/// `[Arena, Boss, Players]` plus the payer the SDK prepends. This constant is passed as
-/// `ScheduleCrankCpi::invoke`'s const parameter, which must equal `1 + instruction
-/// accounts` exactly — the SDK `copy_from_slice`s into a fixed array of this size.
-const SCHEDULE_CPI_ACCOUNTS: usize = 4;
-
-// ---------------------------------------------------------------------------
-// begin_muster — open the muster window and arm the boss loop
-// ---------------------------------------------------------------------------
-
-/// Open a fixed-length muster and arm `boss_tick` for the whole match. Sent to the
-/// **ER**, after every account is delegated — `Magic11111…` is a runtime builtin, not a
-/// deployed program, so a base-layer CPI to it cannot resolve.
-///
-/// The phase transition and the scheduling are one instruction on purpose, and now the
-/// crank is what *ends* the muster: [`Arena::begin_fight`] flips `MUSTERING → FIGHTING`
-/// at [`Arena::fight_at_tick`], so no player, host or Worker has to act and a raid can
-/// never fail to start. An arena left in `Lobby` with a live crank would tick to no
-/// effect; a `Mustering` arena with no crank would never reach the fight. Neither half is
-/// useful without the other.
-///
-/// It refuses over an empty pit ([`assert_any_raider`], `NoRaiders`): the first knight
-/// through the gate is what opens the window, and a muster armed with nobody in
-/// `ZONE_ARENA` spawns no volley and burns the whole enrage budget on an empty room.
-/// Nineteen of twenty clients race this and get the phase refusal instead; the twentieth
-/// may legitimately get `NoRaiders` if its own `enter_gate` has not landed yet. Both are
-/// the design, and the Worker treats them alike.
-///
-/// Accounts (unchanged — tag 3 keeps its ABI):
-/// 0. `payer` — treasury, writable signer. Becomes the task authority, and therefore
-///    the only key that can ever cancel this task, so it must be the same key
-///    `Arena.crank_authority` names.
-/// 1. `arena` — writable, frozen into the crank row
-/// 2. `boss` — writable, frozen into the crank row
-/// 3. `players` — writable, frozen into the crank row, and now *read* for the raider check
-/// 4. `magic_program`
-pub fn begin_muster(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
-    let [payer, arena, boss, players, magic_program, ..] = accounts else {
+/// Verify the complete account tuple even when an exhausted task has already been closed.
+fn hydra_accounts<'a>(
+    arena: &AccountView,
+    accounts: &'a [AccountView],
+) -> Result<(&'a AccountView, &'a AccountView), ProgramError> {
+    let [crank, vault, hydra_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
+    if hydra_program.address() != &hydra_api::ephemeral::ID
+        || vault.address() != &MAGIC_ACCOUNT_VAULT_ID
+    {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    if crank.address() != &arena_crank_address(arena.address()) {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    assert_writable(vault)?;
+    assert_writable(crank)?;
+    Ok((crank, vault))
+}
 
+/// The delegated arena sponsors its own task and receives its rent refund at settlement.
+/// The operator treasury can authorize the lifecycle while remaining a base-layer wallet.
+pub(super) fn arena_crank_address(arena: &Address) -> Address {
+    find_ephemeral_crank_pda(arena.as_array(), arena.as_array()).0
+}
+
+fn with_arena_signer(
+    arena: &AccountView,
+    invoke: impl FnOnce(&[Signer]) -> ProgramResult,
+) -> ProgramResult {
+    let (id, bump) = {
+        let data = arena.try_borrow()?;
+        let state = load::<Arena>(&data)?;
+        (state.arena_id.to_le_bytes(), [state.bump])
+    };
+    let seeds = [Seed::from(SEED_ARENA), Seed::from(&id[..]), Seed::from(&bump[..])];
+    invoke(&[Signer::from(&seeds[..])])
+}
+
+/// Start the muster and arm its tick atomically. At least one raider through the gate
+/// is required before the treasury may start the raid.
+pub fn begin_muster(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
+    let [payer, arena, boss, players, magic_program, hydra @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
     assert_signer(payer)?;
-    assert_writable(payer)?;
     if magic_program.address() != &MAGIC_PROGRAM_ID {
         return Err(ProgramError::IncorrectProgramId);
     }
@@ -175,180 +126,57 @@ pub fn begin_muster(program_id: &Address, accounts: &mut [AccountView]) -> Progr
     assert_writable(arena)?;
     assert_writable(boss)?;
     assert_writable(players)?;
-
-    // The pit must not be empty. Borrowed and dropped before the arena borrow below, so
-    // the two never overlap, and before `schedule_entropy` so a refusal costs no syscall.
+    assert_any_raider(load::<Players>(&players.try_borrow()?)?)?;
+    let (crank, vault) = hydra_accounts(arena, hydra)?;
     {
-        let roster_data = players.try_borrow()?;
-        assert_any_raider(load::<Players>(&roster_data)?)?;
-    }
-
-    // Read outside the borrow purely for readability; a failure here reverts the whole
-    // instruction, so ordering against the state write carries no risk either way.
-    let entropy = schedule_entropy()?;
-    let arena_key = *arena.address();
-
-    // One borrow that validates, transitions, mints the id, and copies out the two fields
-    // the CPI needs. The borrow must be dropped before the CPI: it re-enters the runtime
-    // with these same accounts, and a live `Ref` would make that a borrow failure.
-    let (task_id, crank_authority) = {
         let mut data = arena.try_borrow_mut()?;
         let state = load_mut::<Arena>(&mut data)?;
-
-        // The scheduling payer *is* the task authority the ER records, and `boss_tick`
-        // authorizes its caller against `crank_signer_pda(arena.crank_authority)`. If
-        // those two keys disagree the task schedules fine and then fails every tick.
-        if payer.address().as_ref() != state.crank_authority.as_slice() {
+        if payer.address().as_array() != &state.crank_authority {
             return Err(HeartrotError::NotArenaAuthority.into());
         }
-
-        // The id the task is actually registered under is minted *here*, one instruction
-        // before the CPI that registers it, and written back over the creation-time value
-        // so `settle` cancels the same id that was scheduled. `init_arena`'s value is kept
-        // only as one more input to the mix; it is public, so it carries no secrecy of its
-        // own and a zero there is harmless rather than a thing to reject.
-        let task_id = mint_task_id(program_id, &arena_key, state.crank_task_id, &entropy);
-
-        // Only a lobby arena musters, and `LOBBY → MUSTERING` is the single edge that says
-        // so — `MUSTERING → MUSTERING` is absent from `PHASE_EDGES` precisely because a
-        // second `begin_muster` would schedule a *second* crank against the same accounts,
-        // doubling the tick rate with no way to tell the two apart, and would leave the
-        // id minted above over the first, stranding the original task where `settle` can
-        // no longer cancel it. That refusal is also what makes the client's fire-and-forget
-        // auto-start safe: nineteen of twenty raiders get it and nothing is armed twice.
-        // Last, so a rejected transition writes no id.
         state.try_set_phase(PHASE_MUSTERING)?;
-        // The deadline twenty browsers agree on without talking to each other. `begin_fight`
-        // (from the crank, in `tick::heartbeat`) is what consumes it and stamps
-        // `enrage_at_tick`; nothing here writes the enrage clock, or the muster would come
-        // out of the fight's own budget.
         state.fight_at_tick = state.tick.saturating_add(MUSTER_TICKS);
-        state.crank_task_id = task_id;
-        (task_id, state.crank_authority)
-    };
-
-    let crank_authority = Address::new_from_array(crank_authority);
-    let (crank_signer, _) = Address::find_program_address(
-        &[CRANK_SIGNER_SEED, crank_authority.as_ref()],
-        &CRANK_PROGRAM_ID,
-    );
-
-    // Frozen for the life of the task. The crank signer is a *read-only* signer: the
-    // validator rejects it outright if it is writable, and rejects any other signer.
-    let tick_metas = [
-        InstructionAccount::writable(arena.address()),
-        InstructionAccount::writable(boss.address()),
-        InstructionAccount::writable(players.address()),
-        InstructionAccount::readonly_signer(&crank_signer),
-    ];
-    let tick_data = [IX_BOSS_TICK];
-    let tick_ix = [CrankInstruction::new(*program_id, &tick_metas, &tick_data)];
-
-    let instruction_accounts = [*arena, *boss, *players];
-    let cpi = ScheduleCrankCpi::new(
-        *payer,
-        *magic_program,
-        &instruction_accounts,
-        ScheduleCrankArgs::new(task_id, &tick_ix)
-            .execution_interval_millis(TICK_INTERVAL_MS)
-            .iterations(TICK_ITERATIONS),
-    );
-
-    let mut buf = [0u8; SCHEDULE_BUF_LEN];
-    cpi.invoke::<SCHEDULE_CPI_ACCOUNTS>(&mut buf)
-}
-
-/// 32 bytes of chain state that **did not exist when the arena was created**.
-///
-/// This is the whole anti-squat argument, so it is worth being precise about. Every other
-/// input to a task id is public and stable: `program_id` is fixed, `arena_id` is
-/// `Leaderboard.last_arena_id + 1`, and the arena PDA is `[b"arena", arena_id]` — a pure
-/// function of that id. Anyone can compute all three for the next dozen matches and squat
-/// their ids at leisure, which is exactly the hole this closes.
-///
-/// The only source is the most recent **SlotHashes** entry: the ER's own block hash for
-/// the previous slot. A block hash is not a function of anything an outsider holds — it
-/// does not exist until the validator produces that block, so it cannot be precomputed at
-/// any lead time at all, and by the time it is readable the very next instruction (the
-/// `ScheduleTask` CPI below) has already claimed the id derived from it. It is read
-/// through `sol_get_sysvar`, which needs no account: the frozen tag-3 account list has no
-/// room for one, and the ~38-key ceiling has no room to spare either.
-///
-/// That syscall is also why there is no address or owner check to write here, and why the
-/// absence of one is not the usual pinocchio-validates-nothing hole. `fetch_into` addresses
-/// the sysvar by `slot_hashes::SLOTHASHES_ID`, a constant compiled into the SDK
-/// (`SysvarS1otHashes111111111111111111111111111`, verified by round-trip), and the runtime
-/// resolves it from its own sysvar cache. No account reaches this function, so there is
-/// nothing a caller can substitute: the guard an account-based read would need is replaced
-/// by there being no account. A sysvar the runtime does not hold returns `SYSVAR_NOT_FOUND`
-/// → `UnsupportedSysvar` rather than any attacker-shaped data.
-///
-/// There is deliberately **no fallback**. The obvious one is the `Clock`, and it is not
-/// entropy at all against this attacker: slot, timestamp and the two epochs are public and
-/// enumerable, so an outsider can grind candidate tuples across the window between
-/// `init_arena` and `start_match` and pre-squat one id per candidate — free, because ER
-/// fees are zero — which is precisely the hole this function exists to close. A weaker id
-/// does not degrade gracefully: a squatted id makes `ScheduleTask` return `Ok` and the
-/// match then never ticks, with the failure recorded only in a validator-local table and
-/// no crank re-arm possible. A `start_match` that refuses is recoverable and visible; a
-/// match scheduled under a guessable id is neither.
-///
-/// So a missing sysvar (`UnsupportedSysvar`), a rejected read (`InvalidArgument`), an empty
-/// sysvar or an all-zero hash all fail loudly and `start_match` reverts. If that ever fires
-/// on the target ER, the fix is to give the validator a SlotHashes sysvar, not to soften
-/// this. The two distinct errors are kept apart on purpose: the first time this fires on
-/// devnet, "the ER has no SlotHashes at all" and "the read was malformed" want different
-/// fixes and there is no other signal to tell them apart.
-fn schedule_entropy() -> Result<[u8; 32], ProgramError> {
-    // `[count: u64 | slot: u64 | hash: [u8; 32]]` — the header plus the most recent entry,
-    // which is the only one wanted. The header is read rather than skipped so an *empty*
-    // sysvar is a declared fact rather than something inferred from the bytes: reading from
-    // offset 8 makes `fetch_into` return the buffer's capacity instead of the real count,
-    // and then a validator that hands back a populated-looking zero region is
-    // indistinguishable from one that has entries.
-    //
-    // Both checks below are load-bearing rather than paranoia. Off-chain — every host build
-    // and every `cargo test` — `get_sysvar_unchecked` returns `Ok` without writing a byte,
-    // so a buffer that did not start zeroed would mint an id from uninitialised stack.
-    let mut head = [0u8; 48];
-    let entries = slot_hashes::raw::fetch_into(&mut head, 0)?;
-    if entries == 0 || head[16..].iter().all(|b| *b == 0) {
-        return Err(ProgramError::UnsupportedSysvar);
+        state.crank_task_id = HYDRA_TASK_ID;
     }
 
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&head[16..]);
-    Ok(out)
+    let metas: [SchedMeta; TICK_META_COUNT] = [
+        SchedMeta::writable(arena.address().to_bytes()),
+        SchedMeta::writable(boss.address().to_bytes()),
+        SchedMeta::writable(players.address().to_bytes()),
+        SchedMeta::readonly(INSTRUCTIONS_ID.to_bytes()),
+    ];
+    let tick = ScheduledIx {
+        program_id: program_id.to_bytes(),
+        metas: &metas,
+        data: &[IX_BOSS_TICK],
+    };
+    let args = CreateArgs {
+        seed: arena.address().to_bytes(),
+        authority: arena.address().to_bytes(),
+        start_slot: Clock::get()?.slot.saturating_add(TICK_INTERVAL_SLOTS),
+        interval_slots: TICK_INTERVAL_SLOTS,
+        remaining: TICK_ITERATIONS,
+        priority_tip: 0,
+        cu_limit: 400_000,
+        scheduled: &[tick],
+    };
+    with_arena_signer(arena, |signers| {
+        ephemeral::create::<SCHEDULE_BUF_LEN>(arena, crank, vault, magic_program, &args, signers)
+    })
 }
 
-/// Mix the arena's identity with [`schedule_entropy`] into a wide, positive `i64`.
-///
-/// Pure and total: no syscall, no failure path, and the arena key binds the id to *this*
-/// match so two arenas that somehow read the same entropy still get different ids.
-/// `derive_address` is PDA derivation used as a hash, for the reason `init_arena` gives —
-/// SHA-256 is not otherwise reachable from pinocchio 0.11 on both targets.
-///
-/// Nothing outside this program ever reproduces this derivation: the minted id is written
-/// to `Arena.crank_task_id` and read back from there by `settle`. It is one fact in one
-/// place, so the client needs no copy of the formula and there is nothing to drift.
-fn mint_task_id(program_id: &Address, arena_key: &Address, base: i64, entropy: &[u8; 32]) -> i64 {
-    let hash = Address::derive_address(
-        &[
-            DOMAIN_TASK,
-            arena_key.as_ref(),
-            &entropy[..],
-            &base.to_le_bytes()[..],
-        ],
-        None,
-        program_id,
-    )
-    .to_bytes();
-
-    let mut head = [0u8; 8];
-    head.copy_from_slice(&hash[..8]);
-    // Sign bit cleared and floored at 1: the crank arguments are `i64`, a negative id is
-    // rejected, and 0 is both unusable and the most collision-prone value on the cluster.
-    (i64::from_le_bytes(head) & i64::MAX).max(1)
+pub(super) fn cancel_hydra(
+    arena: &AccountView,
+    magic_program: &AccountView,
+    hydra: &[AccountView],
+) -> ProgramResult {
+    let (crank, vault) = hydra_accounts(arena, hydra)?;
+    if crank.data_len() == 0 && crank.lamports() == 0 {
+        return Ok(());
+    }
+    with_arena_signer(arena, |signers| {
+        ephemeral::cancel(arena, crank, arena, vault, magic_program, signers)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -373,15 +201,16 @@ fn mint_task_id(program_id: &Address, arena_key: &Address, base: i64, entropy: &
 /// an `IllegalOwner` trap. Two transactions instead.
 ///
 /// Accounts:
-/// 0. `payer` — treasury signer; must equal `Arena.crank_authority`, which is also the
-///    task authority, because the scheduler only accepts a cancel from that key
+/// 0. `payer` — treasury signer; must equal `Arena.crank_authority`
 /// 1. `arena` — writable, committed; also stands in as the cancel's `task_context`
 /// 2. `boss` — writable, committed
 /// 3. `players` — writable, committed
 /// 4. `magic_context` — writable
 /// 5. `magic_program`
+///
+/// Hydra accounts at indices 6–8 include the crank (writable), vault (writable), and program (readonly) for a Hydra match.
 pub fn settle(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
-    let [payer, arena, boss, players, magic_context, magic_program, ..] = accounts else {
+    let [payer, arena, boss, players, magic_context, magic_program, hydra @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
 
@@ -419,8 +248,7 @@ pub fn settle(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResu
         // same `crank_authority` gate above, and a bounded hazard on the other side: the
         // oracle retries for the request's 240-slot TTL and `consume_roll` returns `Ok` on
         // every rejection path, so a callback landing on a `SETTLED` arena is dropped
-        // rather than looped. Tag 12 is still the better of the two recovery routes,
-        // because it also cancels the crank.
+        // rather than looped.
         //
         // `FIGHTING → SETTLED` stays legal on purpose: it is the dead-crank recovery
         // path, the only way a match whose task died can ever end. That is also why
@@ -436,32 +264,22 @@ pub fn settle(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResu
         state.crank_task_id
     };
 
-    // The scheduler compares the cancel authority against the stored task authority and a
-    // mismatch is a **silent no-op**, not an error — the CPI returns `Ok` and the crank
-    // keeps ticking. The `crank_authority` check above is the only thing that turns that
-    // into a failure anyone can see. A retried settle cancels an id the scheduler has
-    // already forgotten, which is the same silent no-op and equally harmless.
-    //
-    // `task_context` is dead weight — the deployed `process_cancel_task` reads only
-    // account 0 — but the SDK still emits a writable meta for it. Passing the arena costs
-    // nothing: it is already delegated, already writable, and already here.
-    CancelCrankCpi {
-        authority: *payer,
-        task_context: *arena,
-        magic_program: *magic_program,
-        crank_id: task_id,
+    if task_id == HYDRA_TASK_ID {
+        cancel_hydra(arena, magic_program, hydra)?;
+    } else if task_id > 0 {
+        // Existing positive IDs were armed with the legacy Magic111 scheduler.
+        #[allow(deprecated)]
+        ephemeral_rollups_pinocchio::crank::CancelCrankCpi {
+            authority: *payer,
+            task_context: *arena,
+            magic_program: *magic_program,
+            crank_id: task_id,
+        }
+        .invoke()?;
+    } else {
+        return Err(ProgramError::InvalidAccountData);
     }
-    .invoke()?;
 
-    // ponytail: no `magic_fee_vault`. `try_get_fee_vault` returns `Some` only for a
-    // *delegated* payer, and the treasury is not delegated — but the ER also rejects
-    // writable non-delegated accounts, so this works only while the treasury signs
-    // read-only (a throwaway keypair can be the transaction fee payer; ER fees are 0
-    // and the ER runs no fee-payer validation). `assert_writable` is deliberately not
-    // applied to `payer` for that reason, and `CancelCrankCpi` above already emits a
-    // read-only signer meta when the authority is read-only. If that shape is rejected on
-    // devnet, the fix is a delegated settlement PDA plus its `magic_fee_vault` as a
-    // seventh account.
     let committee = [*arena, *boss, *players];
     commit_and_undelegate_accounts(payer, &committee, magic_context, magic_program, None, None)
 }
@@ -702,7 +520,7 @@ mod tests {
     /// `ticks_for` constants; neither mentions 4,750.
     #[test]
     fn the_crank_outlives_the_longest_possible_match() {
-        let match_ticks = (MUSTER_TICKS + ENRAGE_TICKS) as i64;
+        let match_ticks = (MUSTER_TICKS + ENRAGE_TICKS) as u64;
         assert!(
             TICK_ITERATIONS >= match_ticks,
             "{TICK_ITERATIONS} iterations cannot cover a {match_ticks}-tick match"
@@ -714,47 +532,20 @@ mod tests {
         // task has to still be delivering.
         let surplus = TICK_ITERATIONS - match_ticks;
         assert!(
-            surplus >= ROLL_TIMEOUT_TICKS as i64,
+            surplus >= ROLL_TIMEOUT_TICKS as u64,
             "{surplus} spare ticks does not cover the {ROLL_TIMEOUT_TICKS}-tick roll window"
         );
     }
 
-    /// The property H4 rests on: the minted id moves when the entropy moves, and stays
-    /// inside the range the crank arguments accept. If mixing ever stops depending on the
-    /// entropy — a dropped seed, a truncation — every arena goes back to a precomputable
-    /// id and the squat is back, silently, because a collision returns `Ok`.
     #[test]
-    fn task_id_depends_on_entropy_and_is_positive() {
-        let program_id = Address::new_from_array([9u8; 32]);
-        let arena = Address::new_from_array([4u8; 32]);
-        let other_arena = Address::new_from_array([5u8; 32]);
-
-        let a = mint_task_id(&program_id, &arena, 7, &[1u8; 32]);
-        let b = mint_task_id(&program_id, &arena, 7, &[2u8; 32]);
-        let c = mint_task_id(&program_id, &other_arena, 7, &[1u8; 32]);
-        let d = mint_task_id(&program_id, &arena, 8, &[1u8; 32]);
-
-        assert_ne!(a, b, "entropy must reach the id");
-        assert_ne!(a, c, "the arena must reach the id");
-        assert_ne!(a, d, "the creation-time value must reach the id");
-        for id in [a, b, c, d] {
-            assert!(id > 0, "crank ids are i64 and 0 is not usable: {id}");
-        }
-        // Deterministic for a fixed input, which is what lets `settle` cancel what
-        // `start_match` scheduled — the id is stored, but a wandering derivation would
-        // mean the stored value and the scheduled one could ever disagree.
-        assert_eq!(a, mint_task_id(&program_id, &arena, 7, &[1u8; 32]));
-    }
-
-    /// The degraded path L4 is about, in the one shape a host test can reach: off-chain,
-    /// `sol_get_sysvar` returns `Ok` and writes nothing, so the read "succeeds" and yields
-    /// no entropy at all. It must refuse. If this ever passes, `start_match` is minting a
-    /// task id from a constant — precomputable, squattable, and silent when squatted.
-    #[test]
-    fn entropy_refuses_rather_than_degrading() {
+    fn hydra_schedule_is_scoped_to_the_arena_and_sponsor() {
+        let arena = Address::new_from_array([2; 32]);
+        let address = arena_crank_address(&arena);
+        assert_ne!(address, arena_crank_address(&Address::new_from_array([3; 32])));
+        assert_ne!(address, find_ephemeral_crank_pda(&[4; 32], arena.as_array()).0);
         assert_eq!(
-            schedule_entropy().unwrap_err(),
-            ProgramError::UnsupportedSysvar
+            TICK_INTERVAL_SLOTS * ER_BLOCK_TIME_MS as u64,
+            crate::state::TICK_MS as u64
         );
     }
 

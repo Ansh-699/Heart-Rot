@@ -34,7 +34,7 @@
 //! | `last_move_tick` / `last_shot_tick` cooldown has not elapsed | [`HeartrotError::RateLimited`] | `player::move_player`, `shoot::process` |
 //! | `slot.hp == 0` | [`HeartrotError::PlayerDead`] | `player::move_player`, `shoot::process` |
 //! | `slot.zone` is wrong for the instruction | [`HeartrotError::WrongZone`] | `player::enter_gate`, `shoot::process` |
-//! | `boss_tick` signer is not the crank-executor PDA | [`HeartrotError::NotCrankSigner`] | `tick::process` |
+//! | `boss_tick` lacks its scheduled crank proof | [`HeartrotError::NotCrankSigner`] | `tick::process` |
 //! | the arena is not yet `PHASE_SETTLED` | [`HeartrotError::MatchNotOver`] | `settle::write_leaderboard` |
 //! | signer is not the compiled-in treasury | [`HeartrotError::NotTreasury`] | `init::init_arena`, `settle::write_leaderboard` |
 //! | signer is not `arena.crank_authority` | [`HeartrotError::NotArenaAuthority`] | `player::join`, `settle::{begin_muster, settle, write_leaderboard}`, `delegation::{process_delegate, check_commit_accounts}` |
@@ -74,14 +74,8 @@
 //! empty. A caller cannot read that off the `Arena` it passed, which is exactly the test
 //! the paragraph above applies.
 //!
-//! There is deliberately no row for "`begin_muster` on an arena whose `crank_task_id` is
-//! `<= 0`". Code 16 was `CrankTaskIdUnset` and is retired: nothing can produce a
-//! non-positive `crank_task_id`, because both writers floor it — `init::init_arena`'s
-//! `(… & i64::MAX).max(1)` and `settle::mint_task_id`'s identical clamp — and no other
-//! instruction touches the field. `begin_muster` mints a fresh id over the creation-time
-//! value before it schedules anything, so it never even reads a value it could reject.
-//! A variant guarding a condition its own writers make unreachable is a false failure
-//! mode, and a caller who saw `Custom(16)` would go looking for a bug that cannot exist.
+//! Code 16 (`CrankTaskIdUnset`) remains retired. The task marker is set atomically by
+//! the scheduler and zero is valid for a lobby without a task.
 //!
 //! ## Why the class byte gets no code
 //!
@@ -157,9 +151,7 @@ heartrot_errors! {
     /// its own code rather than sharing one with a generic authority failure.
     WrongSessionKey = 1,
 
-    /// The `boss_tick` signer is not `[b"crank-executor", arena.crank_authority]` under
-    /// the crank program. Distinct from `WrongSessionKey`: a crank failing to authorize
-    /// means the match clock has stopped, which is an operational alarm, not cheating.
+    /// Tick authentication failed for the arena's expected Hydra task or legacy signer.
     NotCrankSigner = 2,
 
     /// Seat index is `>= MAX_SEATS`. Raised at the instruction-data boundary before any
@@ -232,10 +224,7 @@ heartrot_errors! {
     /// not yet seen the move that put them on the tile (F2 — the client must retry,
     /// not give up).
     NotOnGate = 15,
-    // 16 — `CrankTaskIdUnset`, retired. See the module header: both writers of
-    // `crank_task_id` floor it at 1, so the condition it named cannot occur. Retired,
-    // not free: a future variant is numbered 17 and up, because a deployed client that
-    // still knows 16 must never be handed a different rule under that number.
+    // 16 — CrankTaskIdUnset, retired. This discriminant cannot be reused.
     /// `next_incarnation` on an arena whose result has not reached the `Leaderboard` yet —
     /// `last_arena_id` / `last_incarnation` do not name this match. Tag 15 zeroes every
     /// `damage_dealt` and flips the phase out of `PHASE_SETTLED`, which is the only phase

@@ -672,7 +672,7 @@ async function openArena(
       if (state.phase === PHASE_SETTLING && erFqdn !== undefined) {
         if (!reaping) {
           reaping = true;
-          reapOne(c, ctx, { arenaId, erFqdn });
+          reapOne(c, ctx, { arenaId, erFqdn, crankTaskId: state.crankTaskId });
         }
         continue;
       }
@@ -951,13 +951,18 @@ function sweepIdleSeats(
   );
 }
 
-function reapOne(c: Ctx, ctx: RouteContext, dead: { arenaId: bigint; erFqdn: string }): void {
+function reapOne(c: Ctx, ctx: RouteContext, dead: { arenaId: bigint; erFqdn: string; crankTaskId: bigint }): void {
   ctx.waitUntil(
     (async () => {
       try {
         const pdas = await matchPdas(c.programId, dead.arenaId);
         const er = createRpc(dead.erFqdn);
-        const ix = settle({ programId: c.programId, payer: c.treasury.address, ...pdas });
+        const ix = await settle({
+          programId: c.programId,
+          payer: c.treasury.address,
+          crankTaskId: dead.crankTaskId,
+          ...pdas,
+        });
         await confirmSignature(er, await sendInstructions(er, c.treasury, [ix]), {
           timeoutMs: ER_CONFIRM_MS,
         });
@@ -1196,12 +1201,9 @@ export async function matchStart(env: Env, body: unknown, ctx: RouteContext): Pr
   }
 
   // `begin_muster` flips the phase to Mustering, stamps `fight_at_tick`, and schedules
-  // every iteration of the crank up front. It cannot be topped up later: `ScheduleTask`
-  // needs a writable signer and a scheduled instruction may carry none, so a crank can
-  // never re-arm itself or be re-armed from inside the ER. The crank is also what ends
-  // the muster — `Arena::begin_fight` flips MUSTERING → FIGHTING at the deadline — so
-  // no second request is owed from anybody.
-  const ix = beginMuster({
+  // Hydra ticks through the muster and fight. The tick at the deadline starts the
+  // fight automatically, including when the player who opened the gate disconnects.
+  const ix = await beginMuster({
     programId: c.programId,
     payer: c.treasury.address,
     ...pdas,
@@ -1211,11 +1213,10 @@ export async function matchStart(env: Env, body: unknown, ctx: RouteContext): Pr
       timeoutMs: ER_CONFIRM_MS,
     });
   } catch (error) {
-    // `NoRaiders` means the caller raced its own `enter_gate`: the browser saw its zone
-    // flip on a notification and posted here before the chain's copy of `Players` showed
-    // anyone in the pit. Same class as the `already_started` above — a lost race, not a
-    // fault — so it answers 409 and the store's `BENIGN_START` swallows it.
-    if (refusalCode(error) === HEARTROT_NO_RAIDERS) {
+    // Two players may both observe Lobby before either start transaction lands.
+    const code = refusalCode(error);
+    if (code === WRONG_PHASE) return json({ error: 'already_started' }, 409);
+    if (code === HEARTROT_NO_RAIDERS) {
       return json({ error: 'no_raiders' }, 409);
     }
     throw error;
@@ -1500,7 +1501,12 @@ export async function matchLeave(env: Env, body: unknown, ctx: RouteContext): Pr
       // out, which is the line after this `waitUntil`. See `LEAVE_BUDGET_MS`.
       const budgetEnds = Date.now() + LEAVE_BUDGET_MS;
       try {
-        const ix = settle({ programId: c.programId, payer: c.treasury.address, ...pdas });
+        const ix = await settle({
+          programId: c.programId,
+          payer: c.treasury.address,
+          crankTaskId: state.crankTaskId,
+          ...pdas,
+        });
         await confirmSignature(er, await sendInstructions(er, c.treasury, [ix]), {
           timeoutMs: ER_CONFIRM_MS,
         });
@@ -1646,7 +1652,12 @@ export async function matchSettle(env: Env, body: unknown): Promise<Response> {
     // `settle` cancels the crank before committing — a task still armed when the
     // accounts leave the ER fires into undelegated accounts — then sets
     // `phase = Settled` and `commit_and_undelegate`s all three.
-    const ix = settle({ programId: c.programId, payer: c.treasury.address, ...pdas });
+    const ix = await settle({
+      programId: c.programId,
+      payer: c.treasury.address,
+      crankTaskId: state.crankTaskId,
+      ...pdas,
+    });
     await confirmSignature(er, await sendInstructions(er, c.treasury, [ix]), {
       timeoutMs: ER_CONFIRM_MS,
     });

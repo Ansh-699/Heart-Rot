@@ -383,6 +383,42 @@ mod tests {
     }
 
     #[test]
+    fn a_hydra_raid_rejects_both_a_bare_tick_and_a_legacy_crank_signer() {
+        use crate::handlers::settle::{CRANK_PROGRAM_ID, CRANK_SIGNER_SEED, HYDRA_TASK_ID, IX_BOSS_TICK};
+        use crate::state::{init, load, AccountLayout, Arena};
+        use pinocchio::sysvars::instructions::INSTRUCTIONS_ID;
+
+        let authority = addr(11);
+        let mut arena = raw::<{ Arena::LEN }>(addr(1), PROGRAM, false, true);
+        let state = init::<Arena>(&mut arena.data, 255).unwrap();
+        state.crank_authority = authority.to_bytes();
+        state.crank_task_id = HYDRA_TASK_ID;
+        let mut boss = raw::<0>(addr(2), PROGRAM, false, true);
+        let mut players = raw::<0>(addr(3), PROGRAM, false, true);
+        // A top-level tick at instruction index zero has no preceding Hydra Trigger.
+        let mut sysvar = raw::<2>(INSTRUCTIONS_ID, OTHER, false, false);
+        let (legacy, _) = Address::derive_program_address::<2>(
+            &[CRANK_SIGNER_SEED, authority.as_ref()], &CRANK_PROGRAM_ID,
+        ).unwrap();
+        let mut signer = raw::<0>(legacy, OTHER, true, false);
+
+        for proof in [view!(sysvar), view!(signer)] {
+            let mut accounts = [view!(arena), view!(boss), view!(players), proof];
+            assert_eq!(
+                crate::process_instruction(&PROGRAM, &mut accounts, &[IX_BOSS_TICK]),
+                Err(HeartrotError::NotCrankSigner.into())
+            );
+            assert_eq!(load::<Arena>(&arena.data).unwrap().tick, 0);
+        }
+
+        // The same frozen signer still runs an already-armed legacy match.
+        crate::state::load_mut::<Arena>(&mut arena.data).unwrap().crank_task_id = 7;
+        let mut accounts = [view!(arena), view!(boss), view!(players), view!(signer)];
+        crate::process_instruction(&PROGRAM, &mut accounts, &[IX_BOSS_TICK]).unwrap();
+        assert_eq!(load::<Arena>(&arena.data).unwrap().tick, 1);
+    }
+
+    #[test]
     fn owner_guard_rejects_a_foreign_account() {
         let mut r = raw::<8>(addr(1), OTHER, false, false);
         let v = view!(r);

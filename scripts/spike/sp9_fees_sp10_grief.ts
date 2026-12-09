@@ -452,7 +452,8 @@ async function main(): Promise<void> {
   // SP10 — can a stranger end the raid?
   // =========================================================================
 
-  const strangerSettle = settle({
+  const strangerSettle = await settle({
+    crankTaskId: 0n, // This probe uses a lobby before its first muster.
     programId: PROGRAM_ID,
     payer: stranger.address,
     arena,
@@ -472,7 +473,8 @@ async function main(): Promise<void> {
 
   // Control: the legitimate crank_authority, same instruction, same arena. It must fail
   // DIFFERENTLY (WrongPhase — the arena is still Lobby) or A proves nothing.
-  const authoritySettle = settle({
+  const authoritySettle = await settle({
+    crankTaskId: 0n, // This probe uses a lobby before its first muster.
     programId: PROGRAM_ID,
     payer: treasury.address,
     arena,

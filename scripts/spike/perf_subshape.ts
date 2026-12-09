@@ -366,7 +366,7 @@ async function main(): Promise<void> {
   // than one account being written by one seat. An empty arena is not a wipe.
   if (before.phase === 0) {
     const startSig = await sendInstructions(er, treasury, [
-      startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+      await startMatch({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
     ]);
     log('start_match', { signature: startSig });
     await sleep(2_000);
@@ -649,7 +649,7 @@ async function main(): Promise<void> {
 
   if (process.argv.includes('--settle')) {
     const sig = await sendInstructions(er, treasury, [
-      settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players }),
+      await settle({ programId: PROGRAM_ID, payer: treasury.address, arena, boss, players, crankTaskId: armed.crankTaskId }),
     ]);
     log('settle', { signature: sig });
   }
