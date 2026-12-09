@@ -622,11 +622,13 @@ export function Shot({
       hit = null;
       core = false;
     } else if (zone === ZONE_OSSUARY) {
-      const lock = ossuaryLockInRay(x, y, dx, dy);
+      // Remote shot and lock updates can arrive together, after the chain has broken the target.
+      const brokenBeforeShot = seat === localSeat ? arena?.ossuaryLocks : 0;
+      const lock = ossuaryLockInRay(x, y, dx, dy, brokenBeforeShot);
       const scale = OSSUARY_LOCK_RANGE / (Math.hypot(dx, dy) || 1);
       end = lock ?? { x: x + dx * scale, y: y + dy * scale };
       core = false;
-      hit = 'miss';
+      hit = lock ? null : 'miss';
       if (tier === 2) drawBeam(seat, x, y, end.x, end.y);
     } else if (chamber !== null) {
       end = chamber.end;

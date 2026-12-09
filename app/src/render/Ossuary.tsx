@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { OSSUARY_LANE_RADIUS, OSSUARY_LOCKS, OSSUARY_SENTRIES, OSSUARY_SENTRY_PERIOD, PHASE_MUSTERING, type ArenaAccount } from '@heartrot/client';
+import { nearestOssuaryLock, OSSUARY_LANE_RADIUS, OSSUARY_LOCKS, OSSUARY_SENTRIES, OSSUARY_SENTRY_PERIOD, PHASE_MUSTERING, type ArenaAccount } from '@heartrot/client';
+import { mySeatSlot, useSelect } from '../state/store';
+import { play } from './sfx';
 import room from './rooms/ossuary.webp';
 import bridge from './rooms/ossuary-bridge.webp';
 import sealed from './rooms/ossuary-lock.webp';
@@ -13,10 +15,15 @@ const hatches = <pattern id="ossuary-lane" patternUnits="userSpaceOnUse" width="
 
 export function Ossuary({ arena }: { arena: ArenaAccount }) {
   const locks = arena.ossuaryLocks ?? 0;
+  const target = useSelect(s => {
+    const slot = mySeatSlot(s);
+    return slot && nearestOssuaryLock(slot.x, slot.y, s.arena?.ossuaryLocks ?? 0);
+  });
   const deck = useRef<SVGGElement>(null);
   const previous = useRef(locks);
   useEffect(() => {
     const lowered = previous.current !== 3 && locks === 3;
+    if ((locks & ~previous.current) !== 0) play(lowered ? 'gate' : 'chainJam');
     previous.current = locks;
     if (lowered && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const animation = deck.current?.animate(
@@ -36,8 +43,21 @@ export function Ossuary({ arena }: { arena: ArenaAccount }) {
       style={{ transformOrigin: '512px 416px', transform: locks === 3 ? 'scaleY(1)' : 'scaleY(.12)' }}>
       <image href={bridge} x="448" y="267" width="128" height="149" preserveAspectRatio="none" />
     </g>
-    {OSSUARY_LOCKS.map(({ x, y }, i) => <image key={x} href={locks & (1 << i) ? broken : sealed}
-      x={x - 13} y={y - 31} width="26" height="62" />)}
+    {OSSUARY_LOCKS.map((lock, i) => {
+      const shattered = Boolean(locks & (1 << i));
+      const aimed = lock === target && !shattered;
+      return <g key={lock.x} transform={`translate(${lock.x} ${lock.y})`}
+        data-ossuary-lock={i === 0 ? 'west' : 'east'} data-state={shattered ? 'broken' : aimed ? 'target' : 'sealed'}>
+        <image href={shattered ? broken : sealed} x="-13" y="-31" width="26" height="62" />
+        {aimed && <>
+          <path d="M-11 -28 H-21 V-17 M11 -28 H21 V-17 M-21 17 V28 H-11 M21 17 V28 H11"
+            fill="none" stroke="#26190e" strokeWidth="6" />
+          <path d="M-11 -28 H-21 V-17 M11 -28 H21 V-17 M-21 17 V28 H-11 M21 17 V28 H11"
+            fill="none" stroke="#ffe4a0" strokeWidth="3" />
+          <path d="m-8 -47 8 10 8-10Z" fill="#ffe4a0" stroke="#291b11" strokeWidth="2" />
+        </>}
+      </g>;
+    })}
     {OSSUARY_SENTRIES.map(({ x, impact }, i) => {
       const until = (impact - arena.tick % OSSUARY_SENTRY_PERIOD + OSSUARY_SENTRY_PERIOD) % OSSUARY_SENTRY_PERIOD;
       const warning = active && until > 0 && until <= 10;
@@ -56,5 +76,14 @@ export function Ossuary({ arena }: { arena: ArenaAccount }) {
         </g>}
       </g>;
     })}
+    {locks === 3
+      ? <g data-ossuary-exit="" transform="translate(512 398)" fill="#b3edce" stroke="#1b352c" strokeWidth="2">
+          <path d="m-12 -6 12 -9 12 9 -3 4 -9 -6 -9 6Z M-12 5 0 -4 12 5 9 9 0 3 -9 9Z" />
+        </g>
+      : target && <g transform={`translate(512 431) scale(${target === OSSUARY_LOCKS[0] ? -1 : 1} 1)`}
+          fill="#f7dba0" stroke="#33281c" strokeWidth="2">
+          <path d="M-21 -7 H4 V-14 L22 0 4 14 V7 H-21Z" />
+          <path d="M-15 -2 H4 V2 H-15Z" fill="#76552e" stroke="none" />
+        </g>}
   </g>;
 }

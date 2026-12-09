@@ -54,21 +54,26 @@ try {
     bytes.writeUInt32LE(bytes.readUInt32LE(o.tick) + 900, o.enrage_at_tick);
   });
   await assert.rejects(gate, error => refusalOf(error).name === 'NotOnGate');
+  const entrance = await sandbox.slot(seat);
   await walkUntil(0, s => s.y <= 416);
   await assert.rejects(() => move(0), error => refusalOf(error).name === 'BlockedByWall');
 
+  await walkUntil(4, s => s.y === entrance.y);
   const shots = [];
-  for (const [dir, mask] of [[6, 0], [2, 1]]) {
-    await walkUntil(dir, s => ossuaryAim(s.x, s.y, mask) !== null);
+  for (const mask of [0, 1]) {
     const slot = await sandbox.slot(seat);
-    const [dx, dy] = ossuaryAim(slot.x, slot.y, mask);
+    assert.deepEqual([slot.x, slot.y], [entrance.x, entrance.y]);
+    const before = await arenaState();
+    assert.equal(before.ossuaryLocks, mask);
+    const [dx, dy] = ossuaryAim(slot.x, slot.y, before.ossuaryLocks);
+    await waitFor(async () => await rpc('getSlot') > slot.lastShotTick + 80, 'lock shot cooldown');
     shots.push(await submit(session, shoot({ ...addresses, dx, dy })));
     const state = await arenaState();
     assert.equal(state.ossuaryLocks, mask === 0 ? 1 : 3);
     assert.equal(state.seatOccupied, 1);
     assert.equal(state.fightAtTick, 0);
   }
-  await walkUntil(6, s => s.x <= 528);
+
   await walkUntil(0, s => ossuaryExit(s.x, s.y));
   let exitSignature = await gate();
   if ((await arenaState()).raidCombatVersion >= 4) {

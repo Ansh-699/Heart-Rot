@@ -24,22 +24,25 @@ pub fn standable(x: i16, y: i16, broken: u8) -> bool {
         || at_exit(x, y)
 }
 
-/// Lock sights are recessed on the water-facing edge of the south bank. Keep both
+/// Any south-bank position can reach both locks. Keep both
 /// the projection and perpendicular-distance tests integral for all legal i8 aims.
 pub fn shoot_lock(arena: &mut Arena, x: i16, y: i16, dx: i8, dy: i8) {
     if !(416..=576).contains(&y) || !(64..=960).contains(&x) {
         return;
     }
     let (dx, dy) = (i64::from(dx), i64::from(dy));
-    for (i, (lx, ly)) in LOCKS.iter().enumerate() {
-        let (rx, ry) = (i64::from(*lx) - i64::from(x), i64::from(*ly) - i64::from(y));
-        let cross = rx * dy - ry * dx;
-        if rx * rx + ry * ry <= 208 * 208 && rx * dx + ry * dy > 0
-            && cross * cross <= 26 * 26 * (dx * dx + dy * dy)
-        {
-            arena.seat_occupied |= 1 << (MAX_SEATS + i);
-            return;
+    let broken = locks(arena);
+    let nearest = LOCKS.iter().enumerate().filter_map(|(i, &(lx, ly))| {
+        if broken & (1 << i) != 0 {
+            return None;
         }
+        let (rx, ry) = (i64::from(lx) - i64::from(x), i64::from(ly) - i64::from(y));
+        let cross = rx * dy - ry * dx;
+        let in_ray = rx * dx + ry * dy > 0 && cross * cross <= 26 * 26 * (dx * dx + dy * dy);
+        in_ray.then_some((rx * rx + ry * ry, i))
+    }).min();
+    if let Some((_, i)) = nearest {
+        arena.seat_occupied |= 1 << (MAX_SEATS + i);
     }
 }
 
@@ -85,10 +88,10 @@ mod tests {
     use crate::state::{PHASE_SETTLING, ZONE_LOBBY};
 
     #[test]
-    fn arrows_need_the_correct_bank_range_and_direction() {
+    fn arrows_from_the_south_bank_need_a_forward_ray_to_a_live_lock() {
         let mut arena = Arena::zeroed();
         arena.seat_occupied = SEATS_MASK;
-        for (x, y, dx, dy) in [(512, 512, -100, -30), (92, 208, 0, 127), (92, 432, 0, 127), (92, 432, 127, 0)] {
+        for (x, y, dx, dy) in [(512, 512, 0, 0), (512, 512, 0, -127), (48, 512, 127, -39), (92, 208, 0, 127), (92, 432, 0, 127), (92, 432, 127, 0)] {
             shoot_lock(&mut arena, x, y, dx, dy);
             assert_eq!(locks(&arena), 0);
         }
@@ -99,6 +102,28 @@ mod tests {
         shoot_lock(&mut arena, 928, 480, 3, -127);
         assert_eq!(locks(&arena), 3);
         assert_eq!(arena.seat_occupied & SEATS_MASK, SEATS_MASK);
+    }
+
+    #[test]
+    fn two_aimed_arrows_open_the_bridge_from_the_entrance_and_bank_edges() {
+        for (x, y) in [(512, 544), (64, 416), (960, 416), (64, 576), (960, 576)] {
+            let mut arena = Arena::zeroed();
+            let mut order = [0, 1];
+            order.sort_by_key(|&i| {
+                let (lx, ly) = LOCKS[i];
+                i32::from(lx - x).pow(2) + i32::from(ly - y).pow(2)
+            });
+            for index in order {
+                let (lx, ly) = LOCKS[index];
+                let (dx, dy) = (f64::from(lx - x), f64::from(ly - y));
+                let length = dx.hypot(dy);
+                let aim = ((127.0 * dx / length).round() as i8, (127.0 * dy / length).round() as i8);
+                let before = locks(&arena);
+                shoot_lock(&mut arena, x, y, aim.0, aim.1);
+                assert_eq!(locks(&arena), before | (1 << index), "from {x}, {y}");
+            }
+            assert_eq!(locks(&arena), 3);
+        }
     }
 
     #[test]

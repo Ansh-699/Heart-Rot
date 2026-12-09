@@ -21,7 +21,7 @@ Select **Enter raid**, choose a marker, then play as a guest or sign in with a w
 | Cast Heartburst at full charge | Q |
 | Inspect your signed transactions | Backtick, then select a signature |
 
-Beyond the difficulty gates lies the **Flooded Ossuary**. The party shares a 210-second clock across the Ossuary and Forge. Shoot the west and east chain locks from the south bank. The sentries mark a lane before firing down it. Both locks lower one shared bridge. Cross the bridge to enter the **Drowned Forge**. Interrupt the bell-ringer before it summons guards. Bait the shieldbearer into a bash and shoot during recovery or approach from its flank. Once the Forge clears, its north gate starts the three-second boss entrance.
+Beyond the difficulty gates lies the **Flooded Ossuary**. The party shares a 210-second clock across the Ossuary and Forge. From anywhere on the south bank, fire twice. Each shot auto-aims at the nearest intact chain lock. The sentries mark a lane before firing down it. Both locks lower one shared bridge. Cross the bridge to enter the **Drowned Forge**. Interrupt the bell-ringer before it summons guards. Bait the shieldbearer into a bash and shoot during recovery or approach from its flank. Once the Forge clears, its north gate starts the three-second boss entrance.
 
 Each raider may take one run relic. **Glass Fletching** splits a charged boss shot into two half-damage branches after contact. **Emberstep** leaves a damaging trail behind a dodge. The party shares a rescue lantern. Stand beside it for two uninterrupted seconds to return a fallen ally at half health. A solo raider can prime it in the Forge before the boss fight.
 

@@ -248,6 +248,18 @@ const HUD_CSS = `
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.8);
 }
 .hud-hint b { font-weight: normal; color: var(--ink); }
+.hud-layer .hud-hint[data-ossuary-hint] {
+  left: 50%; bottom: max(18px, 4vh); transform: translateX(-50%);
+  display: flex; align-items: center; gap: .75em; max-width: calc(100% - 16px);
+  padding: .55em .85em; background: #111b1cee; border-bottom: 2px solid #ad8351;
+  color: #f6e6c9; font-size: clamp(11px, .85vw, 17px); line-height: 1.35;
+  letter-spacing: .01em; white-space: normal;
+}
+.hud-hint[data-ossuary-hint] b { color: #ffdda0; font-variant-numeric: tabular-nums; }
+.hud-layer .hud-hint[data-progress="2/2"] { border-color: #75bba4; }
+@media (max-aspect-ratio: 4/5) {
+  .hud-layer .hud-hint[data-ossuary-hint] { top: calc(50% + 33.333vw + 10px); bottom: auto; width: max-content; }
+}
 .hud-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .hud-state {
   font: 10px var(--pixel);
@@ -723,7 +735,14 @@ function Hint() {
   });
   if (inForge) return <div className="hud-hint" role="status">{cleared ? 'Forge cleared · North gate open' : 'Interrupt the bell · Flank the shieldbearer'}</div>;
   if (weeklyHint) return <div className="hud-hint">{weeklyHint}</div>;
-  if (floor) return <div className="hud-hint" role="status">{locks === 3 ? 'Bridge down · Cross to the north arch' : <>Shoot the chain locks · <b>{locks === 0 ? 0 : 1}/2</b></>}</div>;
+  if (floor) {
+    const progress = locks === 3 ? '2/2' : locks === 0 ? '0/2' : '1/2';
+    const objective = locks === 0 ? 'Shoot the chain locks' : `Shoot the ${locks === 1 ? 'east' : 'west'} lock`;
+    return <div className="hud-hint" data-ossuary-hint="" data-progress={progress} role="status">
+      <b>{progress}</b>
+      <span>{locks === 3 ? 'Bridge down · Cross to the north arch' : <>{objective} · {COARSE ? 'Tap right side' : 'Press Space'}</>}</span>
+    </div>;
+  }
   if (inPit) {
     if (!mustering) return null;
     return (
