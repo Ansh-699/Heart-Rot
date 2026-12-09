@@ -26,7 +26,7 @@ function ForgeEnemy({ enemy, tick }: { enemy: Enemy; tick: number }) {
       play('hitPart');
     }
     if (pose !== old.pose && hp) {
-      if (pose === 'ring') play('chargeStart');
+      if (pose === 'ring') play('forgeBell');
       if (pose === 'strike') play('slam');
     }
   }, [hp, pose, tick]);
@@ -38,6 +38,10 @@ function ForgeEnemy({ enemy, tick }: { enemy: Enemy; tick: number }) {
   return <g data-enemy={kind} data-pose={pose} aria-label={`${names[kind]}, ${hp} health`}
     className="forge-actor" style={{ transform: `translate(${x}px, ${y}px)` }}>
     <ellipse cy="-2" rx={size * .28} ry={size * .085} fill="#120d10" opacity=".65" />
+    {kind === 'shield' && (pose === 'walk' || winding) && <g transform={`rotate(${facing * 45})`}>
+      <path d="M-23-20Q0-40 23-20" fill="none" stroke="#e9bd78" strokeWidth={winding ? 4 : 2} opacity=".9" />
+      {winding && <path d="m-7-38 7-9 7 9" fill="none" stroke="#ffdf98" strokeWidth="2" />}
+    </g>}
     {pose === 'ring' && <ellipse className="forge-bell-tell" cy="-3" rx="46" ry="15" fill="none" stroke="#edbe69" strokeWidth="2" strokeDasharray="8 5" />}
     <g transform={facing >= 5 ? 'scale(-1 1)' : undefined}>
       <svg className={pose === 'walk' ? 'forge-stride' : undefined} x={-size / 2} y={-size} width={size} height={size}

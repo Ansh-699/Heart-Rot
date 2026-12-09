@@ -3,7 +3,8 @@
 // cargo build-sbf --manifest-path programs/hydra-ephemeral/Cargo.toml
 // node scripts/boss-gear-validator.mjs /path/to/hydra_ephemeral.so
 // Two local genesis snapshots begin at the same Hard attack. Only one raider
-// interrupts the saw. Both impacts execute through real Hydra Trigger transactions.
+// interrupts the saw. A third snapshot starts a rescue in the Forge. All attack,
+// movement and channel ticks execute through the official Hydra trigger.
 import './raid-sandbox.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -14,8 +15,8 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AccountRole, generateKeyPairSigner, getAddressEncoder, getProgramDerivedAddress } from '@solana/kit';
 const { ARENA, BOSS, BOSS_SPAWN, BULLET, PLAYER_SLOT, PLAYERS, N_PARTS,
-  HYDRA_PROGRAM_ID, PHASE_FIGHTING, ZONE_ARENA, TIER_HARD, u64le, decodeArena, decodePlayers,
-  shoot, createRpc, sendInstructions, confirmSignature } = await import('@heartrot/client');
+  HYDRA_PROGRAM_ID, PHASE_FIGHTING, PHASE_MUSTERING, ZONE_ARENA, ZONE_FORGE, TIER_HARD, u64le, decodeArena, decodePlayers,
+  raidAction, shoot, createRpc, sendInstructions, confirmSignature } = await import('@heartrot/client');
 
 const hydra = process.argv[2];
 assert(hydra, 'Pass the hydra-ephemeral v0.2.2 program ELF path');
@@ -47,7 +48,7 @@ async function account(pubkey, owner, data) {
   await writeFile(join(accountsDir, pubkey + '.json'), JSON.stringify(json));
 }
 
-async function raid(id) {
+async function raid(id, forge = false) {
   const [arena, aBump] = await pda(program, ['arena', u64le(id)]);
   const [boss, bBump] = await pda(program, ['boss', key(arena)]);
   const [players, pBump] = await pda(program, ['players', key(arena)]);
@@ -84,6 +85,23 @@ async function raid(id) {
   p.writeUInt16LE(100, s + so.hp_max);
   p.set(key(signer.address), s + so.session_pubkey);
 
+  if (forge) {
+    a[ao.phase] = PHASE_MUSTERING;
+    a[ao.raid_combat_version] = 4;
+    a.writeUInt32LE(3, ao.seat_occupied);
+    // A shieldbearer and bell-ringer are awake. The second raider is down.
+    gear(40, 1);
+    for (const [i, value] of [20, 22, 130, 4, 0, 40, 20, 100, 4, 0].entries()) gear(41 + i, value);
+    gear(120, 2);
+    p[s + so.zone] = ZONE_FORGE;
+    p.writeInt16LE(512, s + so.x);
+    p.writeInt16LE(480, s + so.y);
+    const ally = s + PLAYER_SLOT.size;
+    p[ally + so.zone] = ZONE_FORGE;
+    p[ally + so.session_pubkey] = 7;
+    p.writeUInt16LE(150, ally + so.hp_max);
+  }
+
   // Hydra's stored template uses the instructions-sysvar wire layout. Its
   // Trigger processor verifies these four metas and tag 8 before Heartrot runs.
   const metas = [rw(arena), rw(boss), rw(players), ro(sysvar)];
@@ -92,7 +110,7 @@ async function raid(id) {
     key(program), Buffer.from([1, 0, 8])]);
   const c = Buffer.alloc(120 + region.length);
   c.set(key(arena)); c.set(key(arena), 32);
-  c.writeBigUInt64LE(1n, 72); c.writeBigUInt64LE(2n, 80);
+  c.writeBigUInt64LE(1n, 72); c.writeBigUInt64LE(forge ? 25n : 2n, 80);
   c.writeUInt16LE(region.length, 112); c[114] = cBump; c[119] = 1; c.set(region, 120);
   await Promise.all([account(arena, program, a), account(boss, program, b), account(players, program, p), account(crank, HYDRA_PROGRAM_ID, c)]);
   return { arena, players, boss, impact: [
@@ -104,7 +122,7 @@ async function raid(id) {
 let validator;
 try {
   await account(signer.address, '11111111111111111111111111111111', Buffer.alloc(0));
-  const [control, interrupted] = await Promise.all([raid(1n), raid(2n)]);
+  const [control, interrupted, forge] = await Promise.all([raid(1n), raid(2n), raid(3n, true)]);
   const port = Number(process.env.GEAR_TEST_PORT ?? 23899);
   const endpoint = 'http://127.0.0.1:' + port;
   validator = spawn('solana-test-validator', ['--bind-address', '127.0.0.1', '--rpc-port', String(port),
@@ -149,7 +167,32 @@ try {
   const survivor = (await read(interrupted.players, decodePlayers)).slots[0];
   const victim = (await read(control.players, decodePlayers)).slots[0];
   assert.equal(survivor.hp, 100); assert.equal(survivor.damageDealt, 40); assert.equal(victim.hp, 55);
-  console.log(JSON.stringify({ shot, interruptedTick, controlTick, interruptedHp: survivor.hp, controlHp: victim.hp }));
+  const rescue = await run([raidAction({ ...forge, programId: program, session: signer.address,
+    seat: 0, incarnation: 0, action: 'lantern' })]);
+  for (let i = 1; i <= 20; i++) {
+    // Give each trigger unique message bytes while the SDK reuses its cached blockhash.
+    const data = Buffer.alloc(5);
+    data[0] = 2;
+    data.writeUInt32LE(200_000 + i, 1);
+    await run([{ programAddress: 'ComputeBudget111111111111111111111111111111', accounts: [], data }, ...forge.impact]);
+    let state;
+    for (let poll = 0; poll < 50; poll++) {
+      state = await read(forge.arena, decodeArena);
+      if (state.tick === 51 + i) break;
+      await delay(110); // A processed signature can precede the confirmed account read.
+    }
+    assert.equal(state.tick, 51 + i);
+    if(i < 20) assert.equal(state.forge.channelTicks, i);
+    else {
+      assert.equal(state.forge.lantern, 'spent');
+      assert.notEqual(state.forge.enemies[0].x, 320);
+    }
+  }
+  const rescued = (await read(forge.players, decodePlayers)).slots[1];
+  assert.equal(rescued.hp, 75);
+  assert.equal(rescued.x, 512);
+  console.log(JSON.stringify({ shot, interruptedTick, controlTick, interruptedHp: survivor.hp,
+    controlHp: victim.hp, rescue, rescuedHp: rescued.hp }));
 } finally {
   if (validator?.pid && validator.exitCode == null && !validator.signalCode) {
     const done = once(validator, 'exit');

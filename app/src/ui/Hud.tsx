@@ -1043,6 +1043,7 @@ function Fallen() {
   const active = useSelect((s) => s.arena?.phase === PHASE_FIGHTING || s.arena?.phase === PHASE_MUSTERING);
   const players = useSelect((s) => s.players);
   const seat = useSelect((s) => s.match?.seat ?? -1);
+  const canRescue = useSelect(s => s.arena?.forge && !['spent','primed'].includes(s.arena.forge.lantern));
   const down = slot !== null && slot.hp === 0 && (slot.zone === ZONE_ARENA || slot.zone === ZONE_OSSUARY || slot.zone === ZONE_FORGE) && active;
   // "Watch the raid" is local and lasts one death: a new seat, or hp back above zero,
   // starts over.
@@ -1054,7 +1055,7 @@ function Fallen() {
   return (
     <div className="hud hud-ml verdict verdict-ember" role="status">
       <span className="verdict-label">YOU FELL</span>
-      <span className="fine">Your raid damage still counts. You can watch the party or return to the lobby.</span>
+      <span className="fine">{canRescue ? 'An ally can relight the rescue lantern to bring you back.' : 'Your raid damage still counts. You can watch the party or return to the lobby.'}</span>
       <span className="verdict-line">
         {stand.damage.toLocaleString('en-US')} damage · {stand.share}%
       </span>

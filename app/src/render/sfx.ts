@@ -23,6 +23,7 @@ export type SfxName =
   | 'loose'
   | 'looseCharged'
   | 'looseSuper'
+  | 'forgeBell'
   | 'chargeStart'
   | 'chargeReady'
   | 'superReady'
@@ -237,6 +238,10 @@ const RECIPES: Readonly<Record<SfxName, Recipe>> = {
   looseSuper: (c, o, t) => {
     gust(c, o, t, 'bandpass', 300, 2400, 0.55, 0.14, 0.7, 1.4);
     gust(c, o, t, 'lowpass', 500, 500, 0.4, 0.08, 0.45);
+  },
+  forgeBell: (c, o, t) => {
+    tone(c, o, t, 'sine', 480, 465, .55, .18);
+    tone(c, o, t, 'sine', 1311, 1290, .32, .09);
   },
   chargeStart: (c, o, t) => tone(c, o, t, 'sine', 180, 520, 0.3, 0.18),
   chargeReady: (c, o, t) => {

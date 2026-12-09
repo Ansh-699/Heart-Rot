@@ -25,7 +25,7 @@ const GATES = [
   { name: 'Medium', position: 'Center gate', art: '/dungeon/floor-2.webp', hue: '#ecc17c',
     guide: 'The chain saw sweeps a quarter of the dais. Step clear of the marked arc or shoot the saw at its mounting point to break it.' },
   { name: 'Hard', position: 'East gate', art: '/dungeon/floor-3.webp', hue: '#fa8b92',
-    guide: 'Heartrot carries a chain saw and a harpoon. Leave the marked harpoon lane before the hook lands. Breaking either weapon stops its attacks for the rest of the raid.' },
+    guide: 'Heartrot carries a chain saw and a harpoon. Leave the marked harpoon lane before the hook lands. A pillar can catch the hook and jam the winch. A broken saw can roll into a thorn cluster.' },
 ] as const;
 
 type Page = 'controls' | number;
@@ -55,7 +55,7 @@ function FieldGuide({ initial, onClose }: { initial: Page; onClose: () => void }
           </div>
         ) : (
           <div className="guide-controls">
-            <p className="guide-prose">Walk north from the raid hall to choose a difficulty for the party. Beyond the gate, shoot both chain locks from the south bank of the Flooded Ossuary. Cross the lowered bridge to wake Heartrot. The south stair in the hall leads to the practice range.</p>
+            <p className="guide-prose">Walk north from the raid hall to choose a difficulty for the party. Shoot both chain locks in the Ossuary. Beyond the bridge, silence the Forge bell and flank the shieldbearer. Choose a relic before taking the north arch to Heartrot. The south stair in the hall leads to the practice range.</p>
             <dl>{[['Move', 'WASD / Arrows'], ['Fire bow', 'Tap Space'], ['Charge beam', 'Hold still + release Space'], ['Dodge', 'Shift'], ['Heartburst', 'Q at full charge'], ['Transaction log', 'Backtick']].map(([action, key]) =>
               <div key={action}><dt>{action}</dt><dd><kbd>{key}</kbd></dd></div>)}</dl>
             <p className="guide-note">On touchscreens, drag on the left to move and hold on the right to draw. In raids with Dodge and Heartburst on the action bar, land hits or dodge a hit at the last moment to charge your burst.</p>
@@ -137,6 +137,7 @@ export function DungeonMenu() {
               <div className="menu-actions">
                 <a className="descend-action" href="?mode=raid" onClick={() => play('door')}><Icon name="sword" /> Enter raid <Icon name="arrow" /></a>
                 <a className="raid-action" href="?mode=raid&descent=weekly" onClick={()=>play('door')}>Weekly descent</a>
+                <button className="raid-action" onClick={() => setGuide('controls')}><Icon name="book" /> How to play</button>
               </div>
             </div>
             <div className="threshold-location"><Icon name="pin" /> The Threshold</div>

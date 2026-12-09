@@ -3,10 +3,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createKeyPairSignerFromBytes, getBase58Decoder } from '@solana/kit';
-import { startSandbox } from './raid-sandbox.mjs';
+import { startSandbox, openBrowser } from './raid-sandbox.mjs';
 const { ARENA, PLAYERS, PLAYER_SLOT, PHASE_SETTLED, OUTCOME_WIN, ZONE_ARENA, matchPdas, initArena,
   initLeaderboard, leaderboardPda, victoryPda, writeLeaderboard, decodeArena, decodeVictory,
-  decodeLeaderboard, weeklyNumber, weeklyLobbyStart, weeklyBoards, firstTrophies, trophyProfile,
+  decodeLeaderboard, weeklyNumber, weeklyMonday, weeklyLobbyStart, weeklyBoards, firstTrophies, trophyProfile,
   confirmSignature, sendInstructions } = await import('@heartrot/client');
 const [binaryPath, keyPath] = process.argv.slice(2);
 assert(binaryPath && keyPath, 'Supply a local SBF and its disposable test treasury');
@@ -17,7 +17,7 @@ try {
   const {read, edit, rpc, kitRpc} = sandbox.fixture;
   const {programId} = sandbox;
   const payer = k.address;
-  const monday = Date.UTC(2025,0,6);
+  const monday = weeklyMonday(weeklyNumber(Date.now()) - 1);
   assert.equal(weeklyNumber(monday - 1) + 1, weeklyNumber(monday));
   const base = weeklyLobbyStart(monday), week = weeklyNumber(monday);
   const ai = await rpc('requestAirdrop',[payer,2_000_000_000]);
@@ -76,5 +76,30 @@ try {
   const redirect = await worker.victoryReceipt(env,archive[0].address);
   assert.equal(redirect.status,302);
   assert.match(redirect.headers.get('Location'),/^https:\/\/explorer.solana.com\/tx\/.+\?cluster=devnet$/);
+  if (process.argv[4]) {
+    const browser = await openBrowser();
+    try {
+      const page = await browser.newPage({viewport:{width:390,height:844}});
+      const errors=[];
+      page.on('pageerror', e => errors.push(e.message));
+      await page.route('**/api/honors*', async route => {
+        const result = await worker.honors(env,new URL(route.request().url()).searchParams);
+        await route.fulfill({status:result.status,contentType:'application/json',body:await result.text()});
+      });
+      await page.goto(process.argv[4]);
+      assert.match(await page.getByRole('link',{name:'Weekly descent',exact:true}).getAttribute('href'), /descent=weekly/);
+      await page.getByRole('button',{name:'Trophy wall',exact:true}).click();
+      const wall = page.getByRole('dialog',{name:'Raid trophy wall'});
+      await wall.getByText('65.0 s',{exact:true}).waitFor();
+      await wall.getByRole('button',{name:/Inspect trophies for/}).first().click();
+      const trophy=wall.locator('article[data-earned=true]').filter({hasText:'Harpoon'});
+      await trophy.getByRole('link').waitFor();
+      assert.match(await trophy.getByRole('link').getAttribute('href'),/api\/victory\?address=/);
+      await wall.getByRole('button',{name:'Previous week'}).click();
+      await wall.getByText('80.0 s',{exact:true}).waitFor();
+      await wall.getByText('70.0 s',{exact:true}).waitFor();
+      assert.deepEqual(errors,[]);
+    } finally { await browser.close(); }
+  }
   console.log(JSON.stringify({records:archive.length,solo:solo.map(r=>r.ticks),party:party.map(r=>r.ticks),trophies:trophies.map(t=>t.name),rollover:true}));
 } finally { await sandbox.close(); }
