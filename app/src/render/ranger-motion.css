@@ -1,6 +1,7 @@
 .ranger-reaction, .ranger-posture {
-  transform-box: fill-box;
-  transform-origin: 50% 94%;
+  transform-box: view-box;
+  /* Seat-local foot position. The clipped atlas extends beyond the visible sprite. */
+  transform-origin: 0px 20px;
 }
 
 .ranger-posture[data-motion="full"] {
